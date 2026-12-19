@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#131624">
+  <title>Rokibo Studio</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="./icons/favicon.svg">
+  <script src="./src/theme.js"></script>
+  <link rel="stylesheet" href="./src/style.css">
+  <script type="module" src="./src/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">本文へ移動</a>
+  <div class="shell">
+    <header class="site-header">
+      <div class="header-inner">
+        <div class="brand">
+          <img class="brand-logo brand-logo-dark" src="./icons/rokibo-logo-dark-transparent.svg" alt="" width="333" height="180">
+          <img class="brand-logo brand-logo-light" src="./icons/rokibo-logo-transparent.svg" alt="" width="333" height="180">
+          <div>Rokibo Studio</div>
+        </div>
+        <nav aria-label="設定メニュー">
+          <a href="#trackball" aria-current="page">トラックボール</a>
+          <a href="#keymap">キーマップ</a>
+          <a href="#behaviors">キー動作</a>
+          <a href="#combos">マクロとコンボ</a>
+          <a href="#connection">接続</a>
+        </nav>
+        <div class="header-connection">
+          <label class="theme-picker">
+            <span class="visually-hidden">表示テーマ</span>
+            <select id="theme-select">
+              <option value="system">システム</option>
+              <option value="light">ライト</option>
+              <option value="dark">ダーク</option>
+            </select>
+          </label>
+          <div class="header-status">
+            <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+            <span id="device-status" role="status">未接続</span>
+          </div>
+          <div class="connection-picker">
+            <button id="connection-button" class="primary" type="button">USB 接続</button>
+            <details id="connection-picker">
+              <summary class="secondary" aria-label="接続方法を選ぶ"></summary>
+              <div class="connection-options">
+                <button type="button" data-connect="ble">Bluetooth 接続</button>
+                <button type="button" data-connect="demo">デモを試す</button>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="topbar">
+        <div>
+          <h1 id="page-title" tabindex="-1">トラックボール</h1>
+          <p id="page-description">カーソル移動とスクロールの設定を調整します。</p>
+        </div>
+      </div>
+
+      <p class="feedback" id="notice" role="status" hidden></p>
+      <p class="feedback error" id="error" role="alert" hidden></p>
+
+      <section id="trackball" aria-labelledby="page-title">
+        <form id="settings">
+          <div class="settings-grid">
+            <section class="card sensor-card" aria-labelledby="sensor-heading">
+              <h2 id="sensor-heading">センサー</h2>
+              <label for="cpi">CPI</label>
+              <p class="hint" id="cpi-hint">ボールの移動を読み取る解像度</p>
+              <select id="cpi" aria-describedby="cpi-hint cpi-state" disabled>
+                <option value="">USB 接続後に取得</option>
+              </select>
+              <p class="field-state" id="cpi-state" hidden></p>
+            </section>
+
+            <section class="card cursor-card" aria-labelledby="cursor-heading">
+              <h2 id="cursor-heading">カーソル</h2>
+              <label for="cursor-scale">カーソル感度</label>
+              <p class="hint" id="cursor-hint">カーソル移動量の倍率</p>
+              <div class="unit-field">
+                <input id="cursor-scale" type="number" min="0.01" max="655.35" step="0.01" placeholder="—" required disabled aria-describedby="cursor-hint">
+                <span aria-hidden="true">×</span>
+              </div>
+            </section>
+
+            <section class="card scroll-card" aria-labelledby="scroll-heading">
+              <h2 id="scroll-heading">スクロール</h2>
+              <div class="scroll-grid">
+                <fieldset aria-describedby="layers-hint">
+                  <legend>スクロールするレイヤー</legend>
+                  <p class="hint" id="layers-hint">選んだレイヤーが最上位のとき、ボールでスクロールします。</p>
+                  <div id="layer-options" class="layer-options">
+                    <p class="field-state">USB 接続後にレイヤーを取得します。</p>
+                  </div>
+                </fieldset>
+                <div class="scroll-rate">
+                  <label for="scroll-scale">スクロール倍率</label>
+                  <p class="hint" id="scroll-hint">縦横のスクロール量の倍率</p>
+                  <div class="unit-field">
+                    <input id="scroll-scale" type="number" min="0.01" max="655.35" step="0.01" placeholder="—" required disabled aria-describedby="scroll-hint">
+                    <span aria-hidden="true">×</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+          <div class="actions">
+            <button id="reload" class="secondary" type="button" disabled>読み直す</button>
+            <button id="save" class="primary" type="submit" disabled>保存</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="keymap" aria-labelledby="page-title" hidden>
+        <p id="keymap-status" class="feedback" role="status">USB 接続後にキーマップを読み取ります。</p>
+        <div id="keymap-content" hidden>
+          <div class="keymap-toolbar">
+            <fieldset class="layer-picker">
+              <legend>レイヤー</legend>
+              <div class="keymap-layers" id="keymap-layers"></div>
+              <button id="rename-layer" class="text-button" type="button" hidden>選択中のレイヤー名を変更</button>
+            </fieldset>
+            <div class="keymap-display">
+              <label for="character-layout">文字配列</label>
+              <select id="character-layout">
+                <option value="jis">日本語 (JIS)</option>
+                <option value="us">英語 (US)</option>
+              </select>
+              <label class="shift-display"><input id="resolve-shift" type="checkbox"> Shift を文字に変換して表示</label>
+            </div>
+          </div>
+          <div class="keyboard-panel card">
+            <div class="keyboard-header">
+              <h2 id="physical-layout">物理レイアウト</h2>
+              <span class="hint" id="keymap-count" role="status"></span>
+            </div>
+            <div class="keyboard-overflow" id="keyboard-overflow" tabindex="0" role="region" aria-label="キーボードの物理配列">
+              <div class="keyboard" id="keyboard"></div>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="keymap-reload" class="secondary" type="button">読み直す</button>
+            <button id="keymap-discard" class="secondary" type="button" disabled>変更を破棄</button>
+            <button id="keymap-save" class="primary" type="button" disabled>保存</button>
+          </div>
+        </div>
+        <button id="keymap-retry" class="secondary" type="button" hidden>読み直す</button>
+      </section>
+
+      <section id="behaviors" aria-labelledby="page-title" hidden>
+        <p id="behavior-status" class="feedback" role="status">接続すると、機器のキー動作を表示します。</p>
+        <button id="behavior-retry" class="secondary" type="button" hidden>読み直す</button>
+        <div id="behavior-content" class="behavior-sections" hidden>
+          <p id="behavior-definitions-unsupported" class="feedback">Hold-Tap、Mod-Morph、Tap Dance の編集には、<code>ihiroky__runtime_behaviors</code> を公開する Rokibo Rev.2 ファームウェアが必要です。</p>
+          <p id="behavior-visibility" class="hint">キーマップ、コンボ、マクロで使っていない初期設定のままのキー動作は表示しません。「追加」で空いている枠に新しい定義を作れます。</p>
+          <section class="card" aria-labelledby="hold-tap-heading">
+            <div class="keyboard-header">
+              <h2 id="hold-tap-heading">Hold-Tap</h2>
+              <button class="secondary" type="button" data-add="hold-tap">Hold-Tap を追加</button>
+            </div>
+            <p class="hint">タップと長押しで動作を切り替えます。Mod-Tap と Layer-Tap のタップ先と長押し先は、キーマップの各キーで指定します。</p>
+            <p class="hint" data-free="hold-tap" role="status"></p>
+            <p class="field-state" data-empty="hold-tap">表示する定義はありません。</p>
+            <ul class="combo-list" data-kind="hold-tap"></ul>
+          </section>
+          <section class="card" aria-labelledby="mod-morph-heading">
+            <div class="keyboard-header">
+              <h2 id="mod-morph-heading">Mod-Morph</h2>
+              <button class="secondary" type="button" data-add="mod-morph">Mod-Morph を追加</button>
+            </div>
+            <p class="hint">修飾キーを押しているかどうかで動作を切り替えます。</p>
+            <p class="hint" data-free="mod-morph" role="status"></p>
+            <p class="field-state" data-empty="mod-morph">表示する定義はありません。</p>
+            <ul class="combo-list" data-kind="mod-morph"></ul>
+          </section>
+          <section class="card" aria-labelledby="tap-dance-heading">
+            <div class="keyboard-header">
+              <h2 id="tap-dance-heading">Tap Dance</h2>
+              <button class="secondary" type="button" data-add="tap-dance">Tap Dance を追加</button>
+            </div>
+            <p class="hint">続けてタップした回数で動作を切り替えます。</p>
+            <p class="hint" data-free="tap-dance" role="status"></p>
+            <p class="field-state" data-empty="tap-dance">表示する定義はありません。</p>
+            <ul class="combo-list" data-kind="tap-dance"></ul>
+          </section>
+          <p class="hint" id="behavior-pending" role="status"></p>
+          <div class="actions">
+            <button id="behavior-reload" class="secondary" type="button">読み直す</button>
+            <button id="behavior-discard" class="secondary" type="button">変更を破棄</button>
+            <button id="behavior-save" class="primary" type="button">保存</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="combos" aria-labelledby="page-title" hidden>
+        <p id="combo-status" class="feedback" role="status">接続すると、機器のマクロとコンボを表示します。</p>
+        <button id="combo-retry" class="secondary" type="button" hidden>読み直す</button>
+        <div id="combo-content" hidden>
+          <section id="macro-section" class="card" aria-labelledby="macro-heading">
+            <div class="keyboard-header">
+              <h2 id="macro-heading">Macro</h2>
+              <button id="macro-add" class="secondary" type="button">マクロを追加</button>
+            </div>
+            <p class="hint">登録したキー操作を順に実行します。キーマップでは「Runtime Macro」にマクロのスロット番号を指定して割り当てます。</p>
+            <p id="macro-count" class="hint" role="status"></p>
+            <p id="macro-empty" class="field-state">マクロは登録されていません。</p>
+            <ul id="macro-list" class="combo-list"></ul>
+            <details class="combo-global">
+              <summary>マクロの共通設定</summary>
+              <div class="combo-fields">
+                <label>タップで押しておく時間（ms）<input id="macro-tap-ms" type="number" min="0" max="10000" step="1" required></label>
+              </div>
+            </details>
+          </section>
+          <section id="combo-section" class="card" aria-labelledby="combo-list-heading">
+            <div class="keyboard-header">
+              <h2 id="combo-list-heading">コンボ一覧</h2>
+              <button id="combo-add" class="secondary" type="button">コンボを追加</button>
+            </div>
+            <p id="combo-count" class="hint" role="status"></p>
+            <p id="combo-empty" class="field-state">コンボは登録されていません。</p>
+            <ul id="combo-list" class="combo-list"></ul>
+          </section>
+          <details id="combo-global-section" class="card combo-global">
+            <summary>コンボの共通設定</summary>
+            <form id="combo-globals" class="combo-fields">
+              <label>判定時間（ms）<input name="timeout" type="number" min="1" max="65535" required></label>
+              <label>先行入力の抑制時間（ms）<input name="priorIdle" type="number" min="0" max="65535" required></label>
+              <label class="combo-toggle"><input name="slowRelease" type="checkbox"> 最後のキーを離すまで動作を維持</label>
+            </form>
+            <p class="hint">先行入力の抑制時間を 0 にすると、直前のキー入力による抑制を無効にします。</p>
+          </details>
+          <div class="actions">
+            <button id="combo-reload" class="secondary" type="button">読み直す</button>
+            <button id="combo-discard" class="secondary" type="button">変更を破棄</button>
+            <button id="combo-save" class="primary" type="button">保存</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="connection" aria-labelledby="page-title" hidden>
+        <section class="card" aria-labelledby="connection-settings-heading">
+          <div class="connection-settings-header">
+            <h2 id="connection-settings-heading">キーボードの接続先</h2>
+            <button id="connection-reload" class="secondary" type="button">読み直す</button>
+          </div>
+          <p id="connection-settings-status" class="field-state" role="status">接続すると、キーボードのプロファイルを表示します。</p>
+          <fieldset id="connection-controls" hidden>
+            <fieldset class="output-priority">
+              <legend>入力の出力優先順位</legend>
+              <p class="hint">USB と Bluetooth の両方につながっているときに、どちらへ入力を送るかを選びます。</p>
+              <div class="connection-actions">
+                <button class="secondary" type="button" data-output="usb" aria-pressed="false">USB</button>
+                <button class="secondary" type="button" data-output="ble" aria-pressed="false">Bluetooth</button>
+              </div>
+            </fieldset>
+            <h3>Bluetooth プロファイル</h3>
+            <ul id="connection-profiles" class="connection-profiles"></ul>
+          </fieldset>
+        </section>
+      </section>
+
+    </main>
+  </div>
+  <dialog id="combo-editor" aria-labelledby="combo-editor-title">
+    <form id="combo-editor-form">
+      <h2 id="combo-editor-title">コンボを編集</h2>
+      <div class="combo-fields">
+        <label>名前<input name="comboName" type="text" maxlength="63" required></label>
+        <label class="combo-toggle"><input name="enabled" type="checkbox"> 有効</label>
+      </div>
+      <fieldset class="combo-group" aria-describedby="combo-position-hint">
+        <legend>発動するキー</legend>
+        <label for="combo-preview-layer">キー表示レイヤー</label>
+        <select id="combo-preview-layer"></select>
+        <p class="hint" id="combo-position-hint">配列から 2〜16 個のキーを選んでください。</p>
+        <div class="keyboard-overflow" tabindex="0" role="region" aria-label="コンボの物理配列">
+          <div class="keyboard" id="combo-keyboard"></div>
+        </div>
+        <p class="hint" id="combo-positions" role="status"></p>
+      </fieldset>
+      <fieldset class="combo-group">
+        <legend>対象レイヤー</legend>
+        <p class="hint">選んだレイヤーが最上位のときに発動します。選択が空の場合はすべてのレイヤーで有効です。</p>
+        <div class="layer-options" id="combo-layers"></div>
+      </fieldset>
+      <fieldset class="combo-group">
+        <legend>発動時の動作</legend>
+        <label for="combo-behavior">キー動作</label>
+        <select id="combo-behavior" required></select>
+        <div id="combo-binding-parameters"></div>
+      </fieldset>
+      <details id="combo-advanced" class="combo-group">
+        <summary>詳細設定</summary>
+        <div class="combo-fields">
+          <label>判定時間（ms）<input name="timeout" type="number" min="0" max="65535" required></label>
+          <label>先行入力の抑制時間（ms）<input name="priorIdle" type="number" min="0" max="65535" required></label>
+          <label>キーを離したとき
+            <select name="slowRelease">
+              <option value="0">共通設定に従う</option>
+              <option value="1">最後のキーを離すと終了</option>
+              <option value="2">最初のキーを離すと終了</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">時間を 0 にすると、共通設定に従います。</p>
+      </details>
+      <p id="combo-editor-error" class="field-state" role="alert" hidden></p>
+      <div class="actions">
+        <button id="combo-cancel" class="secondary" type="button">キャンセル</button>
+        <button class="primary" type="submit">適用</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="behavior-editor" class="wide-dialog" aria-labelledby="behavior-editor-title">
+    <form id="behavior-editor-form">
+      <h2 id="behavior-editor-title">キー動作を編集</h2>
+      <p id="behavior-editor-summary" class="hint"></p>
+      <div id="behavior-editor-fields" class="behavior-fields"></div>
+      <p id="behavior-editor-error" class="field-state" role="alert" hidden></p>
+      <div class="actions">
+        <button id="behavior-reset" class="text-button reset-button" type="button">初期設定に戻す</button>
+        <button id="behavior-editor-cancel" class="secondary" type="button">キャンセル</button>
+        <button class="primary" type="submit">適用</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="macro-editor" class="wide-dialog" aria-labelledby="macro-editor-title">
+    <form id="macro-editor-form">
+      <h2 id="macro-editor-title">マクロを編集</h2>
+      <div class="behavior-field">
+        <label for="macro-name">名前</label>
+        <input id="macro-name" name="macroName" type="text" required>
+      </div>
+      <p id="macro-slot" class="hint"></p>
+      <fieldset class="combo-group">
+        <legend>手順</legend>
+        <p id="macro-size" class="hint" role="status"></p>
+        <ol id="macro-steps" class="behavior-steps"></ol>
+        <button id="macro-step-add" class="secondary" type="button">手順を追加</button>
+      </fieldset>
+      <p id="macro-editor-error" class="field-state" role="alert" hidden></p>
+      <div class="actions">
+        <button id="macro-editor-cancel" class="secondary" type="button">キャンセル</button>
+        <button class="primary" type="submit">適用</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="key-editor" aria-labelledby="key-editor-title">
+    <form id="key-editor-form">
+      <h2 id="key-editor-title">キーを編集</h2>
+      <label for="binding-behavior">キー動作</label>
+      <select id="binding-behavior" required></select>
+      <div id="binding-parameters"></div>
+      <div class="actions">
+        <button id="key-editor-cancel" class="secondary" type="button">キャンセル</button>
+        <button class="primary" type="submit">適用</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="layer-editor" aria-labelledby="layer-editor-title">
+    <form id="layer-editor-form">
+      <h2 id="layer-editor-title">レイヤー名を変更</h2>
+      <label for="layer-name">レイヤー名</label>
+      <input id="layer-name" type="text" required>
+      <div class="actions">
+        <button id="layer-editor-cancel" class="secondary" type="button">キャンセル</button>
+        <button class="primary" type="submit">適用</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

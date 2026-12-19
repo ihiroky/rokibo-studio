@@ -1,0 +1,461 @@
+import { RokiboDevice } from "./device.js";
+import { demoBehaviorSettings, demoKeymap } from "./demo-keymap.js";
+import { sameBehavior, sameRules } from "./behavior-rpc.js";
+import { applyRuntimeBehaviors, usedBehaviorIds } from "./behavior-catalog.js";
+import { keymapView } from "./keymap.js";
+import { comboView } from "./combos.js";
+import { behaviorView } from "./behaviors.js";
+import { connectionView } from "./connection.js";
+import { StudioBluetoothPort } from "./bluetooth.js";
+
+const element = (id) => document.getElementById(id);
+const form = element("settings");
+const connectButton = element("connection-button");
+const connectionPicker = element("connection-picker");
+const connectionToggle = connectionPicker.querySelector("summary");
+const connectionOptions = connectionPicker.querySelectorAll("[data-connect]");
+const reloadButton = element("reload");
+const saveButton = element("save");
+const cpi = element("cpi");
+const cursor = element("cursor-scale");
+const scroll = element("scroll-scale");
+const layerOptions = element("layer-options");
+const transports = {
+  usb: { label: "USB", select: () => navigator.serial?.requestPort() },
+  ble: { label: "Bluetooth", select: () => navigator.bluetooth && StudioBluetoothPort.request() },
+};
+const labels = {
+  cpi: "CPI", mouse: "カーソル感度", scrollLayers: "スクロールするレイヤー", scroll: "スクロール倍率",
+};
+const pages = {
+  trackball: ["トラックボール", "カーソル移動とスクロールの設定を調整します。"],
+  keymap: ["キーマップ", "レイヤーを選び、キーをクリックして割り当てを編集します。"],
+  behaviors: ["キー動作", "Hold-Tap、Mod-Morph、Tap Dance の定義を編集します。"],
+  combos: ["マクロとコンボ", "キー操作を順に実行するマクロと、複数のキーを同時に押したときの動作を設定します。"],
+  connection: ["接続", "キーボードの入力先と Bluetooth のペアリングを管理します。"],
+};
+
+let device;
+let mode;
+let snapshot;
+let busy = false;
+let connectionProgress;
+let connectionGeneration = 0;
+const keymap = keymapView({ working, busy: () => busy, feedback, onLayersRead });
+const combos = comboView({
+  working, busy: () => busy, feedback,
+  // Macros and combos decide which key behaviors count as unused.
+  onSaved: () => {
+    keymap.markStale();
+    behaviors.markStale();
+  },
+});
+const behaviors = behaviorView({
+  working, busy: () => busy, feedback,
+  // Hold-tap parameter types follow their hold and tap behaviors.
+  onBehaviorsSaved: () => {
+    keymap.markStale();
+    combos.markStale();
+  },
+});
+const connection = connectionView({ working, busy: () => busy, feedback });
+
+function navigate(focus = false) {
+  const hash = location.hash.slice(1);
+  const page = Object.hasOwn(pages, hash) ? hash : "trackball";
+  for (const id of Object.keys(pages)) element(id).hidden = page !== id;
+  for (const link of document.querySelectorAll("nav a")) {
+    if (link.hash === `#${page}`) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  const [title, description] = pages[page];
+  element("page-title").textContent = title;
+  element("page-description").textContent = description;
+  document.title = `${title} | Rokibo Studio`;
+  if (focus) element("page-title").focus();
+  keymap.update();
+  combos.update();
+  behaviors.update();
+  connection.loadIfNeeded();
+}
+
+function feedback(id, message) {
+  const target = element(id);
+  target.hidden = !message;
+  target.textContent = message;
+}
+
+function cpiOptions(current) {
+  cpi.replaceChildren(new Option("USB 接続後に取得", ""));
+  if (current === undefined) return;
+  cpi.replaceChildren();
+  for (let value = 200; value <= 3200; value += 200) cpi.add(new Option(String(value), value));
+  if (![...cpi.options].some((option) => Number(option.value) === current)) {
+    cpi.add(new Option(String(current), current));
+  }
+  cpi.value = current;
+}
+
+function render(data) {
+  snapshot = data;
+  cpiOptions(data?.cpi?.value);
+  if (data && !data.cpi) cpi.replaceChildren(new Option("取得できません", ""));
+  const cpiState = element("cpi-state");
+  cpiState.hidden = !data || !!data.cpi;
+  cpiState.textContent = "右側のセンサーの接続を確認し、読み直してください。";
+  cursor.value = data ? displayedScale(data, "mouse") : "";
+  scroll.value = data ? displayedScale(data, "scroll") : "";
+  renderLayerOptions();
+}
+
+function renderLayerOptions(mask = snapshot?.scrollLayers?.value) {
+  const data = snapshot;
+  layerOptions.replaceChildren();
+
+  if (!data?.scrollLayers) {
+    const hint = document.createElement("p");
+    hint.className = "field-state";
+    hint.textContent = data?.scrollLayerError || (data
+      ? "スクロールレイヤーの編集には対応ファームウェアが必要です。"
+      : "USB 接続後にレイヤーを取得します。");
+    layerOptions.append(hint);
+  } else {
+    for (const layer of data.layers) {
+      if (layer.id > 30) continue;
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      label.className = "layer-option";
+      checkbox.type = "checkbox";
+      checkbox.value = layer.id;
+      checkbox.checked = (mask & (1 << layer.id)) !== 0;
+      label.append(checkbox, layer.name);
+      layerOptions.append(label);
+    }
+  }
+  updateControls();
+}
+
+function onLayersRead(layers) {
+  combos.setLayers(layers);
+  behaviors.setLayers(layers);
+  if (!snapshot) return;
+  const draft = currentChanges().get("scrollLayers");
+  snapshot.layers = layers;
+  renderLayerOptions(draft);
+}
+
+function displayedScale(data, name) {
+  const { multiplier, divisor } = data.processors.get(name);
+  return (multiplier / divisor).toFixed(2);
+}
+
+function currentChanges() {
+  const changes = new Map();
+  if (!snapshot) return changes;
+  if (snapshot.cpi && Number(cpi.value) !== snapshot.cpi.value) changes.set("cpi", Number(cpi.value));
+  for (const [name, input] of [["mouse", cursor], ["scroll", scroll]]) {
+    if (input.value !== "" && Number(input.value) !== Number(displayedScale(snapshot, name))) {
+      changes.set(name, Number(input.value));
+    }
+  }
+  if (snapshot.scrollLayers) {
+    const options = [...layerOptions.querySelectorAll("input")];
+    const shown = options.reduce((mask, item) => mask | (1 << Number(item.value)), 0);
+    const selected = options.filter((item) => item.checked)
+      .reduce((mask, item) => mask | (1 << Number(item.value)), 0);
+    const mask = (snapshot.scrollLayers.value & ~shown) | selected;
+    if (mask !== snapshot.scrollLayers.value) changes.set("scrollLayers", mask);
+  }
+  return changes;
+}
+
+function updateControls() {
+  const enabled = !!snapshot && !busy;
+  cpi.disabled = !enabled || !snapshot?.cpi;
+  cursor.disabled = !enabled;
+  scroll.disabled = !enabled;
+  for (const input of layerOptions.querySelectorAll("input")) input.disabled = !enabled;
+  saveButton.disabled = !enabled || !currentChanges().size;
+  reloadButton.disabled = busy || !device;
+  connectButton.disabled = busy;
+  connectButton.textContent = mode === "demo" ? "デモを終了" : mode ? "切断" : "USB 接続";
+  for (const button of connectionOptions) {
+    button.disabled = busy || mode === button.dataset.connect;
+  }
+  const transport = transports[mode];
+  const status = connectionProgress || (transport ? `${transport.label} 接続中` : mode === "demo" ? "デモ" : "未接続");
+  if (element("device-status").textContent !== status) element("device-status").textContent = status;
+  element("status-dot").dataset.state = connectionProgress ? "idle" : transport ? "connected" : mode || "idle";
+  connection.update(device);
+  keymap.setDevice(device);
+  keymap.update();
+  combos.setDevice(device);
+  combos.update();
+  behaviors.setDevice(device);
+  behaviors.update();
+}
+
+async function working(action) {
+  busy = true;
+  feedback("error");
+  feedback("notice");
+  updateControls();
+  try {
+    await action();
+  } catch (error) {
+    if (error.name !== "NotFoundError") feedback("error", error.message);
+  } finally {
+    busy = false;
+    updateControls();
+    connection.loadIfNeeded();
+  }
+}
+
+async function disconnect() {
+  const previous = device;
+  ++connectionGeneration;
+  device = undefined;
+  mode = undefined;
+  render(undefined);
+  await previous?.close();
+}
+
+async function connect(method) {
+  const transport = transports[method];
+  const selection = transport.select();
+  if (!selection) {
+    const requirement = window.isSecureContext ? "対応ブラウザと機器" : "HTTPS または localhost";
+    throw new Error(`${transport.label} 接続には ${requirement}が必要です。`);
+  }
+  const port = await selection;
+  connectionProgress = "機器を読み取り中…";
+  updateControls();
+  if (device) await disconnect();
+
+  const generation = ++connectionGeneration;
+  const opened = await RokiboDevice.open(port, () => {
+    if (generation !== connectionGeneration) return;
+    connectionProgress = undefined;
+    void disconnect().catch(() => {});
+    feedback("error", `${transport.label} 接続が切れました。`);
+  });
+
+  if (generation !== connectionGeneration) {
+    await opened.close().catch(() => {});
+    return;
+  }
+
+  device = opened;
+  mode = method;
+  try {
+    const data = await device.read();
+    if (device === opened) render(data);
+  } catch (error) {
+    if (device === opened) {
+      await disconnect().catch(() => {});
+      throw error;
+    }
+  }
+}
+
+function performConnection(action, progress) {
+  if (busy) return;
+  connectionPicker.open = false;
+  connectionProgress = progress;
+  return working(async () => {
+    try {
+      await action();
+    } finally {
+      connectionProgress = undefined;
+    }
+  });
+}
+
+connectButton.addEventListener("click", () => {
+  if (device) void performConnection(disconnect, "切断中…");
+  else void performConnection(() => connect("usb"), "USB ポートを選択中…");
+});
+
+for (const button of connectionOptions) {
+  button.addEventListener("click", () => {
+    connectionToggle.focus();
+    if (button.dataset.connect === "demo") void performConnection(startDemo);
+    else void performConnection(() => connect("ble"), "Bluetooth 機器を選択中…");
+  });
+}
+
+document.addEventListener("click", (event) => {
+  if (connectionPicker.open && !connectionPicker.contains(event.target)) connectionPicker.open = false;
+});
+connectionPicker.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !connectionPicker.open) return;
+  connectionPicker.open = false;
+  connectionToggle.focus();
+});
+
+reloadButton.addEventListener("click", () => working(async () => {
+  const current = device;
+  const data = await current.read();
+  if (device === current) {
+    render(data);
+    feedback("notice", mode === "demo" ? "デモの設定を読み直しました。" : "機器の設定を読み直しました。");
+  }
+}));
+
+form.addEventListener("input", updateControls);
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (busy || !device || !form.reportValidity()) return;
+  const current = device;
+  const changes = currentChanges();
+  if (!changes.size) return;
+  void working(async () => {
+    const results = await current.save(snapshot, changes);
+    if (device !== current) return;
+
+    let data;
+    try {
+      data = await current.read();
+    } catch {
+      throw new Error("保存後の設定を読み取れませんでした。読み直して、反映された値を確認してください。");
+    }
+    if (device !== current) return;
+    render(data);
+    const failures = [];
+    for (const [field, error] of results) {
+      const actual = field === "cpi" || field === "scrollLayers" ? data[field]?.value : Number(displayedScale(data, field));
+      if (error || actual !== changes.get(field)) {
+        failures.push(`${labels[field]}: ${error || "保存した値を確認できませんでした。"}`);
+        restoreDraft(field, changes.get(field));
+      }
+    }
+    if (failures.length) feedback("error", failures.join("\n"));
+    else feedback("notice", mode === "demo" ? "デモの設定に反映しました。" : "設定を保存しました。");
+  });
+});
+
+function restoreDraft(field, value) {
+  if (field === "scrollLayers") {
+    for (const item of layerOptions.querySelectorAll("input")) item.checked = (value & (1 << Number(item.value))) !== 0;
+  } else {
+    const input = { cpi, mouse: cursor, scroll }[field];
+    if (input.options && ![...input.options].some((option) => Number(option.value) === value)) return;
+    input.value = value;
+  }
+}
+
+function demoDevice() {
+  const keymap = demoKeymap();
+  let comboSettings = {
+    maxSlots: 8,
+    globals: { timeout: 50, priorIdle: 0, slowRelease: false },
+    combos: [],
+  };
+  const values = {
+    cpi: { value: 600 },
+    scrollLayers: { value: 1 << 6 },
+    processors: new Map([
+      ["mouse", { multiplier: 1, divisor: 1 }],
+      ["scroll", { multiplier: 1, divisor: 1 }],
+    ]),
+    layers: keymap.layers,
+  };
+  const behaviorDefaults = demoBehaviorSettings();
+  let behaviorSettings = structuredClone(behaviorDefaults);
+  // "fzf" written as the firmware's packed key sequence: $ ( f z F )
+  const packed = [0x80 | 33, 0x80 | 37, 9, 29, 0x80 | 9, 0x80 | 38];
+  let macroSettings = {
+    tapMs: 30, maxEntries: 8, keyPressBehaviorId: 1, poolBytes: 1024, maxBytes: 256, maxNameLength: 24,
+    macros: [{ slot: 0, name: "fzf", steps: [{ type: "keys", packed }], unsaved: false }],
+  };
+  const connectionSettings = {
+    priority: "usb",
+    profiles: [
+      { index: 0, name: "デモ PC", connected: true, active: true, open: false },
+      { index: 1, name: "", connected: false, active: false, open: true },
+    ],
+  };
+  return {
+    supportsConnectionSettings: true,
+    supportsCombos: true,
+    supportsRuntimeBehaviors: true,
+    supportsMacros: true,
+    async readBehaviorSettings() { return structuredClone(behaviorSettings); },
+    async saveBehaviorSettings(_original, draft) {
+      behaviorSettings = draft.map((entry) => {
+        const { reset, added, ...value } = entry;
+        const previous = behaviorSettings.find(({ key }) => key === entry.key);
+        const defaults = behaviorDefaults.find(({ key }) => key === entry.key);
+        if (reset) return structuredClone(defaults);
+        if (!added && sameBehavior(previous, value)) return previous;
+        // Like the firmware, rules stay stored once written, until a reset.
+        const storedRules = Boolean(added || previous.storedRules || !sameRules(defaults, value));
+        return { ...structuredClone(value), storedRules, customized: storedRules || Boolean(value.name), unsaved: false };
+      });
+      return this.readBehaviorSettings();
+    },
+    async readMacros() { return structuredClone(macroSettings); },
+    async saveMacros(_original, draft) {
+      const used = new Set(draft.macros.filter(({ id }) => id >= 0).map(({ id }) => id));
+      const macros = draft.macros.map(({ id, name, steps }) => {
+        let slot = id;
+        if (slot < 0) {
+          slot = 0;
+          while (used.has(slot)) slot++;
+          used.add(slot);
+        }
+        return { slot, name, steps: structuredClone(steps), unsaved: false };
+      });
+      macroSettings = { ...macroSettings, tapMs: draft.tapMs, macros: macros.sort((a, b) => a.slot - b.slot) };
+      return { ...structuredClone(macroSettings), moved: [] };
+    },
+    async readCombos() { return structuredClone(comboSettings); },
+    async saveCombos(_original, draft) {
+      comboSettings = structuredClone({ ...comboSettings, ...draft });
+      return this.readCombos();
+    },
+    async readConnectionSettings() { return structuredClone(connectionSettings); },
+    async setOutputPriority(priority) { connectionSettings.priority = priority; },
+    async switchProfile(index) {
+      for (const profile of connectionSettings.profiles) profile.active = profile.index === index;
+    },
+    async setProfileName(index, name) { connectionSettings.profiles[index].name = name; },
+    async unpairProfile(index) {
+      Object.assign(connectionSettings.profiles[index], { name: "", connected: false, open: true });
+    },
+    async read() { return structuredClone(values); },
+    async keymapEditor() {
+      const data = structuredClone(keymap);
+      applyRuntimeBehaviors(data.behaviors, behaviorSettings,
+        usedBehaviorIds({ layers: data.layers, combos: comboSettings, macros: macroSettings.macros }));
+      return data;
+    },
+    async saveKeymap(changes, renames) {
+      for (const { layerId, name } of renames) keymap.layers.find(({ id }) => id === layerId).name = name;
+      for (const { layerId, position, binding } of changes) {
+        keymap.layers.find(({ id }) => id === layerId).bindings[position] = binding;
+      }
+      return structuredClone(keymap.layers);
+    },
+    async save(_snapshot, changes) {
+      for (const [field, value] of changes) {
+        if (field === "cpi" || field === "scrollLayers") values[field].value = value;
+        else values.processors.set(field, { multiplier: value, divisor: 1 });
+      }
+      return new Map([...changes.keys()].map((field) => [field, null]));
+    },
+    async close() {},
+  };
+}
+
+async function startDemo() {
+  if (device) await disconnect();
+  device = demoDevice();
+  mode = "demo";
+  render(await device.read());
+  feedback("notice", "デモ表示中です。変更はこのページ内で確認できます。");
+}
+
+window.addEventListener("hashchange", () => navigate(true));
+navigate();
+updateControls();

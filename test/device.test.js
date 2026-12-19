@@ -1,0 +1,685 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { RokiboDevice } from "../src/device.js";
+import { decode, first, message, nested, repeatedUint, sint, string, text, uint, zigzag } from "../src/protobuf.js";
+import { frame, frameDecoder } from "../src/serial.js";
+import { decodeBehavior, encodeRules } from "../src/behavior-rpc.js";
+import { applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorIds } from "../src/behavior-catalog.js";
+
+const custom = 100;
+const rip = 9;
+const settings = 3;
+const sensor = 19;
+const trackball = 12;
+const bluetooth = 21;
+const comboSubsystem = 23;
+const behaviorSubsystem = 30;
+const macroSubsystem = 31;
+
+function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler } = {}) {
+  let output;
+  let cpi = 600;
+  let mask = 64;
+  let stagedMask = mask;
+  const processors = [
+    { id: 1, name: "mouse", multiplier: 1, divisor: 1 },
+    { id: 0, name: "scroll", multiplier: 1, divisor: 1 },
+  ];
+  const persisted = [];
+  let baseName = "Base";
+  let baseKey = { behaviorId: 7, param1: 0x70004, param2: 0 };
+  let priority = 0;
+  let profileName = "Laptop";
+  let active = 0;
+  let paired = true;
+
+  const send = (body) => {
+    const bytes = frame(body);
+    for (let offset = 0; offset < bytes.length; offset += 3) {
+      output.enqueue(bytes.slice(offset, offset + 3));
+    }
+  };
+  const customBody = (index, payload) => [...uint(1, index), ...message(2, payload)];
+  const notify = (index, payload) => send(message(2, message(custom, message(1, customBody(index, payload)))));
+  const setting = (index, key, value, source) => [
+    ...uint(1, index), ...string(2, key), ...message(9, uint(2, value)), ...uint(10, source),
+  ];
+
+  function readRequest(index, data) {
+    if (index === comboSubsystem) return comboHandler(data);
+    if (index === macroSubsystem) return macroHandler(data);
+    if (index === behaviorSubsystem) return behaviorHandler(data);
+    if (index === trackball) {
+      // zmk-module-rokibo-trackball: GetInfo 1, SetConfig 2, Save 3, Discard 4; Info is 2.
+      const info = () => message(2, message(1, [...uint(1, mask), ...uint(2, 16), ...uint(3, 1)]));
+      if (data.has(1)) return failScrollLayerRead ? message(1, string(1, "read failed")) : info();
+      if (data.has(2)) {
+        const config = nested(nested(data, 2), 1);
+        assert.equal(first(config, 2), 16);
+        assert.equal(first(config, 3), 1);
+        stagedMask = first(config, 1, 0);
+        return info();
+      }
+      if (data.has(3)) {
+        mask = stagedMask;
+        persisted.push("scrollLayers");
+      }
+      return info();
+    }
+    if (index === bluetooth) {
+      if (data.has(1)) return message(2, [
+        ...message(1, [...string(2, profileName), ...uint(4, Number(paired)), ...uint(5, Number(!paired)), ...uint(6, Number(active === 0))]),
+        ...message(1, [...uint(1, 2), ...uint(5, 1), ...uint(6, Number(active === 2))]),
+      ]);
+      if (data.has(8)) return message(9, priority ? uint(1, priority) : []);
+      if (data.has(7)) {
+        priority = first(nested(data, 7), 1);
+        return message(8, uint(1, 1));
+      }
+      if (data.has(2)) {
+        assert.equal(first(nested(data, 2), 1), 0);
+        if (!paired) return message(3);
+        profileName = text(nested(data, 2), 2);
+        return message(3, uint(1, 1));
+      }
+      if (data.has(3)) {
+        active = first(nested(data, 3), 1);
+        return message(4, uint(1, 1));
+      }
+      assert.equal(first(nested(data, 4), 1), 0);
+      paired = false;
+      profileName = "";
+      return message(5, uint(1, 1));
+    }
+    if (index === rip) {
+      if (data.has(1)) {
+        for (const { id, name, multiplier, divisor } of processors) {
+          notify(rip, message(1, message(1, [
+            ...uint(1, id), ...string(2, name), ...uint(3, multiplier), ...uint(4, divisor),
+          ])));
+        }
+        return message(2);
+      }
+      if (data.has(20)) {
+        persisted.push("scaling");
+        return message(21);
+      }
+      const tag = data.has(3) ? 3 : 4;
+      const update = nested(data, tag);
+      assert.equal(first(update, 3), 1);
+      if (tag === 3 && failFirstMultiplier) {
+        failFirstMultiplier = false;
+        return message(1, string(1, "write failed"));
+      }
+      const processor = processors.find(({ id }) => id === first(update, 1));
+      processor[tag === 3 ? "multiplier" : "divisor"] = first(update, 2);
+      return message(tag + 1);
+    }
+
+    assert.equal(index, settings);
+    if (data.has(1)) {
+      const scope = nested(nested(data, 1), 1);
+      assert.equal(first(scope, 1), sensor);
+      assert.equal(text(scope, 3), "cpi");
+      assert.equal(first(scope, 4), 0xffffffff);
+      notify(settings, message(1, message(2, setting(sensor, "cpi@right", cpi, 2))));
+      return message(2, uint(1, 1));
+    }
+    const write = nested(data, 3);
+    assert.equal(first(write, 3), 1);
+    const reference = nested(write, 1);
+    assert.equal(first(reference, 1), sensor);
+    assert.equal(first(reference, 3), 2);
+    cpi = first(nested(write, 2), 2);
+    persisted.push("cpi");
+    return message(2);
+  }
+
+  const receive = frameDecoder((bytes) => {
+    const envelope = decode(bytes);
+    const id = first(envelope, 1);
+    const reply = (tag, payload) => send(message(1, [...uint(1, id), ...message(tag, payload)]));
+    if (envelope.has(5)) {
+      const request = nested(envelope, 5);
+      if (request.has(1)) {
+        const layer = (id, name, key) => message(1, [...uint(1, id), ...string(2, name), ...message(3, key)]);
+        reply(5, message(1, [
+          ...layer(0, baseName, [...sint(1, baseKey.behaviorId), ...uint(2, baseKey.param1)]),
+          ...layer(6, "SCROLL_MACRO", []),
+          ...uint(3, 20),
+        ]));
+      } else if (request.has(6)) {
+        reply(5, message(6, message(2, [
+          ...string(1, "Default Layout"),
+          ...message(2, [...sint(1, 100), ...sint(2, 100), ...sint(3, -22), ...sint(5, -1500)]),
+        ])));
+      } else if (request.has(3)) {
+        reply(5, uint(3, 0));
+      } else if (request.has(12)) {
+        const rename = nested(request, 12);
+        assert.equal(first(rename, 1), 0);
+        baseName = text(rename, 2);
+        reply(5, uint(12, 0));
+      } else if (request.has(2)) {
+        const change = nested(request, 2);
+        assert.equal(first(change, 1), 0);
+        assert.equal(first(change, 2), 0);
+        const key = nested(change, 3);
+        baseKey = { behaviorId: zigzag(first(key, 1)), param1: first(key, 2), param2: first(key, 3) };
+        reply(5, uint(2, 0));
+      } else {
+        assert.equal(first(request, 4), 1);
+        persisted.push("keymap");
+        reply(5, message(4, uint(1, 1)));
+      }
+      return;
+    }
+    if (envelope.has(4)) {
+      const request = nested(envelope, 4);
+      if (request.has(1)) reply(4, message(1, uint(1, 7)));
+      else {
+        assert.equal(first(nested(request, 2), 1), 7);
+        reply(4, message(2, [
+          ...uint(1, 7), ...string(2, "Key Press"),
+          ...message(3, message(1, [...string(1, "Key"), ...message(5)])),
+        ]));
+      }
+      return;
+    }
+    const request = nested(envelope, custom);
+    if (request.has(1)) {
+      const entries = [[rip, "cormoran_rip"], [settings, "cormoran_custom_settings"], [sensor, "cormoran__pmw3610"]];
+      if (scrollLayers) entries.push([trackball, "rokibo__trackball"]);
+      if (connection) entries.push([bluetooth, "cormoran_ble"]);
+      if (comboHandler) entries.push([comboSubsystem, "cormoran__runtime_combo"]);
+      if (behaviorHandler) entries.push([behaviorSubsystem, "ihiroky__runtime_behaviors"]);
+      if (macroHandler) entries.push([macroSubsystem, "cormoran__runtime_macro"]);
+      reply(custom, message(1, entries.flatMap(([index, name]) =>
+        message(1, [...uint(1, index), ...string(2, name)]))));
+      return;
+    }
+    const call = nested(request, 2);
+    const index = first(call, 1);
+    reply(custom, message(2, customBody(index, readRequest(index, nested(call, 2)))));
+  });
+
+  return {
+    readable: new ReadableStream({ start(controller) { output = controller; } }),
+    writable: new WritableStream({ write: receive }),
+    persisted,
+    async open() {},
+    async close() {},
+  };
+}
+
+test("reads and changes connection settings using firmware profile indices", async () => {
+  const device = await RokiboDevice.open(mockPort({ connection: true }), () => {});
+  try {
+    assert.equal(device.supportsConnectionSettings, true);
+    const initial = await device.readConnectionSettings();
+    assert.equal(initial.priority, "usb");
+    assert.deepEqual(initial.profiles.map(({ index }) => index), [0, 2]);
+    assert.equal(initial.profiles[0].name, "Laptop");
+    assert.equal(initial.profiles[0].connected, true);
+
+    await device.setProfileName(0, "作業用");
+    await device.switchProfile(2);
+    await device.setOutputPriority("ble");
+    const changed = await device.readConnectionSettings();
+    assert.equal(changed.priority, "ble");
+    assert.equal(changed.profiles[0].name, "作業用");
+    assert.equal(changed.profiles[1].active, true);
+
+    await device.unpairProfile(0);
+    const unpaired = await device.readConnectionSettings();
+    assert.equal(unpaired.profiles[0].open, true);
+    await assert.rejects(device.setProfileName(0, "Laptop"), /拒否/);
+  } finally {
+    await device.close();
+  }
+});
+
+test("escapes framing bytes across serial chunks", () => {
+  const payload = [0xab, 0xac, 0xad, 0x55];
+  const received = [];
+  const feed = frameDecoder((bytes) => received.push([...bytes]));
+  for (const byte of frame(payload)) feed([byte]);
+  assert.deepEqual(received, [payload]);
+});
+
+test("discovers subsystem indices and saves all four settings", async () => {
+  const port = mockPort();
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const initial = await device.read();
+    assert.deepEqual(initial.layers.map(({ id }) => id), [0, 6]);
+    assert.equal(initial.cpi.value, 600);
+    assert.equal(initial.scrollLayers.value, 64);
+    const result = await device.save(initial, new Map([
+      ["cpi", 800], ["mouse", 1.25], ["scrollLayers", 0], ["scroll", 0.75],
+    ]));
+    assert.deepEqual([...result.values()], [null, null, null, null]);
+    assert.deepEqual(port.persisted, ["cpi", "scaling", "scrollLayers", "scaling"]);
+
+    const actual = await device.read();
+    assert.equal(actual.cpi.value, 800);
+    assert.equal(actual.scrollLayers.value, 0);
+    assert.deepEqual(actual.processors.get("mouse"), { id: 1, multiplier: 5, divisor: 4 });
+    assert.deepEqual(actual.processors.get("scroll"), { id: 0, multiplier: 3, divisor: 4 });
+
+    const selected = (1 << 0) | (1 << 6);
+    const updated = await device.save(actual, new Map([["scrollLayers", selected]]));
+    assert.equal(updated.get("scrollLayers"), null);
+    assert.equal((await device.read()).scrollLayers.value, selected);
+  } finally {
+    await device.close();
+  }
+});
+
+test("loads the existing settings on a version without scroll layer editing", async () => {
+  const device = await RokiboDevice.open(mockPort({ scrollLayers: false }), () => {});
+  try {
+    const data = await device.read();
+    assert.equal(data.scrollLayers, null);
+    assert.equal(data.scrollLayerError, undefined);
+    assert.equal(data.cpi.value, 600);
+    assert.equal(data.processors.size, 2);
+  } finally {
+    await device.close();
+  }
+});
+
+test("keeps other trackball controls available when the scroll layer mask cannot be read", async () => {
+  const device = await RokiboDevice.open(mockPort({ failScrollLayerRead: true }), () => {});
+  try {
+    const data = await device.read();
+    assert.equal(data.scrollLayers, null);
+    assert.match(data.scrollLayerError, /read failed/);
+    assert.equal(data.cpi.value, 600);
+    assert.equal(data.processors.size, 2);
+  } finally {
+    await device.close();
+  }
+});
+
+test("restores the original ratio if the second RPC fails", async () => {
+  const device = await RokiboDevice.open(mockPort({ failFirstMultiplier: true }), () => {});
+  try {
+    const result = await device.save(await device.read(), new Map([["mouse", 1.25]]));
+    assert.equal(result.get("mouse"), "write failed");
+    assert.deepEqual((await device.read()).processors.get("mouse"), {
+      id: 1, multiplier: 1, divisor: 1,
+    });
+  } finally {
+    await device.close();
+  }
+});
+
+test("loads key geometry and behavior metadata, then saves and reads back keymap edits", async () => {
+  const port = mockPort();
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const { layers, layout, behaviors, maxLayerNameLength } = await device.keymapEditor();
+    assert.equal(layout.keys[0].x, -22);
+    assert.equal(layout.keys[0].rotation, -1500);
+    assert.equal(behaviors.get(7).sets[0][0][0].kind, "hid");
+    assert.equal(maxLayerNameLength, 20);
+    const binding = { behaviorId: 7, param1: 0x0207001e, param2: 0 };
+    const saved = await device.saveKeymap(
+      [{ layerId: 0, position: 0, original: layers[0].bindings[0], binding }],
+      [{ layerId: 0, original: "Base", name: "Typing" }],
+    );
+    assert.equal(saved[0].name, "Typing");
+    assert.deepEqual(saved[0].bindings[0], binding);
+    assert.deepEqual(port.persisted, ["keymap"]);
+  } finally {
+    await device.close();
+  }
+});
+
+function comboPort({ rejectName = false, hasUnsavedChanges = false } = {}) {
+  let slot;
+  let timeout = 50;
+  let name = "";
+  const calls = [];
+  const port = mockPort({
+    comboHandler(request) {
+      const [tag] = request.keys();
+      calls.push(tag);
+      const fields = nested(request, tag);
+      if (tag === 6) {
+        return message(5, message(1, [...uint(1, timeout), ...uint(3, 8), ...uint(5, Number(hasUnsavedChanges))]));
+      }
+      if (tag === 1) {
+        if (!slot) return message(2);
+        return message(2, message(1, [
+          ...uint(1, first(slot, 1)), ...string(2, name),
+          // Firmware packs repeated positions into one length-delimited field.
+          ...message(3, repeatedUint(slot, 2).flatMap((value) => uint(1, value).slice(1))),
+          ...message(4, first(slot, 3)), ...uint(6, first(slot, 5)),
+          ...uint(8, first(slot, 7)), ...uint(9, first(slot, 9)),
+          ...uint(10, first(slot, 10)), ...uint(11, first(slot, 11)), ...uint(12, 3),
+        ]));
+      }
+      if (tag === 3) {
+        assert.equal(first(fields, 8, 0), 0);
+        slot = fields;
+      } else if (tag === 4) {
+        assert.equal(first(fields, 3, 0), 0);
+        if (rejectName) return message(1, string(1, "name rejected"));
+        name = text(fields, 2);
+      } else if (tag === 5 || tag === 10) {
+        slot = undefined;
+      } else if (tag === 7) {
+        timeout = first(fields, 1);
+      }
+      return message(4, uint(1, 1));
+    },
+  });
+  return { port, calls };
+}
+
+const comboDraft = {
+  index: 0, name: "コンボ", positions: [0, 32], binding: { behaviorId: 7, param1: 0x70004, param2: 0 },
+  layerMask: 0x80000000, enabled: true, timeout: 50, priorIdle: 125, slowRelease: 2, source: 3,
+};
+
+test("stages combo content, name and global changes, persists once, and reads back packed positions", async () => {
+  const { port, calls } = comboPort();
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    assert.equal(device.supportsCombos, true);
+    const baseline = await device.readCombos();
+    const globals = { ...baseline.globals, timeout: 60 };
+    const saved = await device.saveCombos(baseline, { globals, combos: [comboDraft] });
+    assert.deepEqual(saved.combos, [comboDraft]);
+    assert.equal(saved.globals.timeout, 60);
+    assert.deepEqual(calls, [6, 1, 6, 1, 3, 4, 7, 9, 6, 1]);
+    const deleted = await device.saveCombos(saved, { globals, combos: [] });
+    assert.deepEqual(deleted.combos, []);
+    assert.deepEqual(calls.slice(-6), [6, 1, 5, 9, 6, 1]);
+  } finally {
+    await device.close();
+  }
+});
+
+test("discards staged combo changes when a later write fails", async () => {
+  const { port, calls } = comboPort({ rejectName: true });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const baseline = await device.readCombos();
+    await assert.rejects(device.saveCombos(baseline, { ...baseline, combos: [comboDraft] }), /name rejected/);
+    assert.deepEqual(calls.slice(-3), [3, 4, 10]);
+    assert.deepEqual(await device.readCombos(), baseline);
+  } finally {
+    await device.close();
+  }
+});
+
+test("leaves existing unsaved device changes untouched", async () => {
+  const { port, calls } = comboPort({ hasUnsavedChanges: true });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const baseline = await device.readCombos();
+    await assert.rejects(device.saveCombos(baseline, { ...baseline, combos: [comboDraft] }), /未保存/);
+    assert.deepEqual(calls, [6, 1, 6, 1]);
+  } finally {
+    await device.close();
+  }
+});
+
+const holdTapRules = (term) => message(1, [
+  ...uint(2, term), ...sint(3, 200), ...sint(4, -1), ...uint(9, 1), ...uint(10, 1),
+]);
+const binding = (id, param1) => [...uint(1, id), ...uint(2, param1)];
+
+// Mirrors modules/zmk-module-runtime-behaviors: rules change in RAM until Save.
+function behaviorPort({ rejectWrite = false } = {}) {
+  const defaults = new Map([
+    [4, { fixed: true, rules: holdTapRules(200) }],
+    [8, { rules: message(2, [...message(1, binding(7, 1)), ...message(2, binding(7, 8)), ...uint(3, 1)]) }],
+    [12, { max: 5, rules: message(3, [...uint(1, 200), ...message(2, binding(3, 0))]) }],
+  ]);
+  const stored = new Map();
+  const staged = new Map();
+  const storedNames = new Map();
+  const stagedNames = new Map();
+  const calls = [];
+  const describe = (id) => {
+    const { fixed, max, rules } = defaults.get(id);
+    const custom = staged.has(id) ? staged.get(id) : stored.get(id);
+    const name = (stagedNames.has(id) ? stagedNames.get(id) : storedNames.get(id)) ?? "";
+    return message(3, [
+      ...uint(1, id), ...uint(2, custom || name ? 1 : 0), ...uint(3, staged.has(id) || stagedNames.has(id) ? 1 : 0),
+      ...uint(4, fixed ? 1 : 0), ...uint(5, max ?? 0), ...message(6, custom ?? rules), ...string(7, name),
+    ]);
+  };
+  const port = mockPort({
+    behaviorHandler(data) {
+      const [tag] = data.keys();
+      const body = nested(data, tag);
+      calls.push(tag);
+      if (tag === 1) return message(2, [...defaults.keys()].flatMap((id) => uint(1, id)));
+      if (tag === 2) return describe(first(body, 1));
+      if (tag === 3) {
+        if (rejectWrite) return message(1, string(1, "write rejected"));
+        const id = first(body, 1);
+        staged.set(id, [...first(body, 2)]);
+        return describe(id);
+      }
+      if (tag === 4) {
+        staged.set(first(body, 1), null);
+        stagedNames.set(first(body, 1), "");
+        return describe(first(body, 1));
+      }
+      if (tag === 7) {
+        stagedNames.set(first(body, 1), text(body, 2));
+        return describe(first(body, 1));
+      }
+      if (tag === 5) {
+        for (const [id, rules] of staged) rules ? stored.set(id, rules) : stored.delete(id);
+        for (const [id, name] of stagedNames) name ? storedNames.set(id, name) : storedNames.delete(id);
+      }
+      staged.clear();
+      stagedNames.clear();
+      return message(4);
+    },
+  });
+  return { port, calls, stored, storedNames };
+}
+
+test("encodes runtime behavior rules in the module protobuf layout", () => {
+  const holdTap = decodeBehavior(decode([
+    ...uint(1, 4), ...uint(4, 1), ...message(6, holdTapRules(200)),
+  ]));
+  assert.equal(holdTap.kind, "hold-tap");
+  assert.equal(holdTap.key, "4");
+  assert.equal(holdTap.fixedBindings, true);
+  assert.equal(holdTap.quickTapMs, 200);
+  assert.equal(holdTap.requirePriorIdleMs, -1);
+  assert.deepEqual(decodeBehavior(decode([...uint(1, 4), ...uint(4, 1), ...message(6, encodeRules(holdTap))])), holdTap);
+
+  const dance = { kind: "tap-dance", behaviorId: 300, capacity: 5, tappingTermMs: 250, customized: false,
+    bindings: [{ behaviorId: 1, param1: 0x02070004, param2: 0 }, { behaviorId: 3, param1: 0, param2: 0 }] };
+  const decoded = decodeBehavior(decode([...uint(1, 300), ...uint(5, 5), ...message(6, encodeRules(dance))]));
+  assert.equal(decoded.behaviorId, 300);
+  assert.equal(decoded.capacity, 5);
+  assert.equal(decoded.tappingTermMs, 250);
+  assert.deepEqual(decoded.bindings, dance.bindings);
+});
+
+test("lists runtime behaviors, stages changed ones, saves once and reads back", async () => {
+  const { port, calls, stored } = behaviorPort();
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    assert.equal(device.supportsRuntimeBehaviors, true);
+    const original = await device.readBehaviorSettings();
+    assert.deepEqual(original.map(({ kind }) => kind), ["hold-tap", "mod-morph", "tap-dance"]);
+    assert.deepEqual(original[1].morph, { behaviorId: 7, param1: 8, param2: 0 });
+    const draft = original.map((entry) => entry.kind === "hold-tap" ? { ...entry, tappingTermMs: 180, customized: true } : entry);
+    const saved = await device.saveBehaviorSettings(original, draft);
+    assert.equal(saved[0].tappingTermMs, 180);
+    assert.equal(saved[0].customized, true);
+    assert.equal(saved[0].unsaved, false);
+    assert.deepEqual(calls, [1, 2, 2, 2, 1, 2, 2, 2, 3, 5, 1, 2, 2, 2]);
+    assert.equal(stored.size, 1);
+
+    const reset = await device.saveBehaviorSettings(saved, saved.map((entry) => entry.kind === "hold-tap" ? { ...entry, reset: true } : entry));
+    assert.equal(reset[0].customized, false);
+    assert.equal(reset[0].tappingTermMs, 200);
+    assert.equal(stored.size, 0);
+  } finally {
+    await device.close();
+  }
+});
+
+test("saves a name without rewriting rules, and stores an added definition's devicetree rules", async () => {
+  const { port, calls, stored, storedNames } = behaviorPort();
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const original = await device.readBehaviorSettings();
+    assert.equal(original[0].name, "");
+    calls.length = 0;
+    const named = await device.saveBehaviorSettings(original, original.map((entry) =>
+      entry.kind === "hold-tap" ? { ...entry, name: "親指 Ctrl", customized: true } : entry));
+    assert.deepEqual(calls.filter((tag) => tag >= 3), [7, 5]);
+    assert.equal(named[0].name, "親指 Ctrl");
+    assert.equal(named[0].customized, true);
+    assert.equal(stored.size, 0);
+
+    calls.length = 0;
+    const added = await device.saveBehaviorSettings(named, named.map((entry) =>
+      entry.kind === "tap-dance" ? { ...entry, name: "Tap Dance 1", added: true, customized: true } : entry));
+    assert.deepEqual(calls.filter((tag) => tag >= 3), [3, 7, 5]);
+    assert.equal(added[2].customized, true);
+    assert.equal(stored.has(12), true);
+
+    const removed = await device.saveBehaviorSettings(added, added.map((entry) => ({ ...entry, reset: entry.kind === "tap-dance" })));
+    assert.equal(removed[2].customized, false);
+    assert.equal(removed[2].name, "");
+    assert.deepEqual([...storedNames.keys()], [4]);
+  } finally {
+    await device.close();
+  }
+});
+
+test("hides only certainly unused free slots and applies stored names", () => {
+  const layers = [{ bindings: [{ behaviorId: 4 }, { behaviorId: 8 }] }];
+  const used = usedBehaviorIds({
+    layers,
+    combos: { combos: [{ binding: { behaviorId: 9 } }] },
+    macros: [{ steps: [{ type: "tap", binding: { behaviorId: 1 } }, { type: "delay", ms: 10 }] }],
+  });
+  assert.deepEqual([...used].sort((a, b) => a - b), [1, 4, 8, 9]);
+  const entry = (behaviorId, extra = {}) => ({ behaviorId, customized: false, fixedBindings: false, name: "", ...extra });
+  assert.equal(isUnused(entry(10), used), true);
+  assert.equal(isUnused(entry(10, { customized: true }), used), false);
+  assert.equal(isUnused(entry(8), used), false);
+  assert.equal(isUnused(entry(10), null), false);
+  assert.equal(isFreeSlot(entry(5, { fixedBindings: true }), used), false);
+
+  const behaviors = new Map([10, 11, 5].map((id) => [id, { id, name: `DT ${id}` }]));
+  applyRuntimeBehaviors(behaviors, [entry(10), entry(11, { name: "Thumb", customized: true }), entry(5, { fixedBindings: true })], used);
+  assert.deepEqual([...behaviors.values()].map(({ name, deviceName, hidden }) => [name, deviceName, hidden]), [
+    ["DT 10", "DT 10", true], ["Thumb", "DT 11", false], ["DT 5", "DT 5", false],
+  ]);
+});
+
+test("discards staged runtime behavior writes when the device rejects one", async () => {
+  const { port, calls } = behaviorPort({ rejectWrite: true });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const original = await device.readBehaviorSettings();
+    const draft = original.map((entry) => entry.kind === "tap-dance" ? { ...entry, tappingTermMs: 300, customized: true } : entry);
+    await assert.rejects(device.saveBehaviorSettings(original, draft), /write rejected/);
+    assert.deepEqual(calls.slice(-2), [3, 6]);
+  } finally {
+    await device.close();
+  }
+});
+
+function macroPort() {
+  const macros = new Map([[0, { name: "fzf", steps: [message(5, message(1, [0xa1, 9]))] }]]);
+  let staged = false;
+  let tapMs = 30;
+  const calls = [];
+  const port = mockPort({
+    macroHandler(request) {
+      const [tag] = request.keys();
+      const body = nested(request, tag);
+      calls.push(tag);
+      const status = message(2, uint(1, 1));
+      if (tag === 5) return message(5, message(1, [...uint(1, tapMs), ...uint(2, 8), ...uint(3, 7), ...uint(4, 1024)]));
+      if (tag === 1) {
+        return message(3, [
+          ...[...macros].flatMap(([slot, { name }]) => message(1, [...uint(1, slot), ...string(2, name)])),
+          ...uint(2, 256), ...uint(3, 24),
+        ]);
+      }
+      if (tag === 2) {
+        const slot = first(body, 1);
+        const { name, steps } = macros.get(slot);
+        return message(4, message(1, [...uint(1, slot), ...string(2, name), ...steps.flatMap((step) => message(3, step))]));
+      }
+      if (tag === 12) {
+        let slot = 0;
+        while (macros.has(slot)) slot++;
+        macros.set(slot, { name: text(body, 1), steps: [] });
+      } else if (tag === 14) {
+        // Renaming takes a new slot, as the firmware may do.
+        const [slot, macro] = [...macros].find(([, item]) => item.name === text(body, 1));
+        macros.delete(slot);
+        macros.set(slot + 4, { ...macro, name: text(body, 2) });
+      } else if (tag === 13) {
+        const [slot] = [...macros].find(([, item]) => item.name === text(body, 1));
+        macros.delete(slot);
+      } else if (tag === 4) {
+        assert.equal(first(body, 2, 0), 0);
+        macros.get(first(body, 1)).steps = [];
+      } else if (tag === 11) {
+        macros.get(first(body, 1)).steps.push(first(body, 2));
+      } else if (tag === 6) {
+        tapMs = first(body, 1);
+      } else if (tag === 9) {
+        staged = false;
+      }
+      if ([4, 6, 11, 12, 14].includes(tag)) staged = true;
+      // Edits stay in RAM until SaveMacros.
+      const persist = { 4: 3, 6: 2, 11: 3, 12: 2, 14: 3 }[tag];
+      if (persist) assert.equal(first(body, persist, 0), 0);
+      return status;
+    },
+  });
+  return { port, calls, isStaged: () => staged };
+}
+
+test("creates, renames and edits runtime macros, then saves once", async () => {
+  const { port, calls, isStaged } = macroPort();
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    assert.equal(device.supportsMacros, true);
+    const original = await device.readMacros();
+    assert.equal(original.keyPressBehaviorId, 7);
+    assert.deepEqual(original.macros[0].steps, [{ type: "keys", packed: [0xa1, 9] }]);
+    const tap = { type: "tap", binding: { behaviorId: 7, param1: 0x70004, param2: 0 } };
+    const saved = await device.saveMacros(original, {
+      tapMs: 40,
+      macros: [
+        { ...original.macros[0], id: 0, name: "find" },
+        { id: -1, name: "hello", steps: [tap, { type: "delay", ms: 50 }] },
+      ],
+    });
+    assert.equal(isStaged(), false);
+    assert.equal(saved.tapMs, 40);
+    assert.deepEqual(saved.moved, [{ name: "find", from: 0, to: 4 }]);
+    assert.deepEqual(saved.macros.find(({ name }) => name === "find").steps, original.macros[0].steps);
+    assert.deepEqual(saved.macros.find(({ name }) => name === "hello").steps, [tap, { type: "delay", ms: 50 }]);
+    assert.ok(!calls.includes(13));
+
+    const removed = await device.saveMacros(saved, { tapMs: 40, macros: [] });
+    assert.deepEqual(removed.macros, []);
+    assert.equal(calls.at(-4), 13);
+  } finally {
+    await device.close();
+  }
+});

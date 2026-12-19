@@ -1,0 +1,454 @@
+import { decode, first, message, nested, sint, string, text, uint, zigzag } from "./protobuf.js";
+import { StudioSerial } from "./serial.js";
+import { readCombos, saveCombos } from "./combo-rpc.js";
+import { readBehaviors, saveBehaviors, subsystem as runtimeBehaviors } from "./behavior-rpc.js";
+import { readMacros, saveMacros } from "./macro-rpc.js";
+import { applyRuntimeBehaviors, usedBehaviorIds } from "./behavior-catalog.js";
+
+// Tags from the ZMK Studio, cormoran custom settings and runtime input processor
+// protobuf schemas pinned by the firmware manifest.
+const customTag = 100;
+const keymapTag = 5;
+const behaviorsTag = 4;
+const bluetooth = "cormoran_ble";
+const runtimeCombo = "cormoran__runtime_combo";
+const runtimeMacro = "cormoran__runtime_macro";
+const trackball = "rokibo__trackball";
+const allSources = 0xffffffff;
+const processorNames = ["mouse", "scroll"];
+
+export class RokiboDevice {
+  #serial;
+  #subsystems = new Map();
+  #listeners = new Set();
+
+  static async open(port, onDisconnect) {
+    await port.open({ baudRate: 115200 });
+    const device = new RokiboDevice(port, onDisconnect);
+    try {
+      const response = await device.#serial.request(customTag, message(1));
+      for (const entry of nested(response, 1).get(1) ?? []) {
+        const info = decode(entry);
+        device.#subsystems.set(text(info, 2), first(info, 1, 0));
+      }
+      for (const required of ["cormoran_rip", "cormoran_custom_settings", "cormoran__pmw3610"]) {
+        if (!device.#subsystems.has(required)) {
+          throw new Error("Rokibo のトラックボール設定に対応した機器を選んでください。");
+        }
+      }
+      return device;
+    } catch (error) {
+      await device.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  constructor(port, onDisconnect) {
+    this.#serial = new StudioSerial(port, {
+      onDisconnect,
+      onNotification: (envelope) => {
+        const notification = nested(nested(envelope, customTag), 1);
+        if (!notification.has(2)) return;
+        const index = first(notification, 1, 0);
+        const payload = nested(notification, 2);
+        for (const listener of this.#listeners) listener(index, payload);
+      },
+    });
+  }
+
+  close() {
+    return this.#serial.close();
+  }
+
+  async #call(name, requestTag, responseTag, body) {
+    const index = this.#subsystems.get(name);
+    const call = [...uint(1, index), ...message(2, message(requestTag, body))];
+    const response = await this.#serial.request(customTag, message(2, call));
+    const result = nested(nested(response, 2), 2);
+    if (result.has(1)) throw new Error(text(nested(result, 1), 1) || "機器が操作を拒否しました。");
+    if (!result.has(responseTag)) throw new Error("機器から設定の応答がありません。");
+    return nested(result, responseTag);
+  }
+
+  get supportsConnectionSettings() {
+    return this.#subsystems.has(bluetooth);
+  }
+
+  get supportsCombos() {
+    return this.#subsystems.has(runtimeCombo);
+  }
+
+  get supportsRuntimeBehaviors() {
+    return this.#subsystems.has(runtimeBehaviors);
+  }
+
+  get supportsMacros() {
+    return this.#subsystems.has(runtimeMacro);
+  }
+
+  readMacros() {
+    return readMacros((...args) => this.#call(runtimeMacro, ...args));
+  }
+
+  saveMacros(original, draft) {
+    return saveMacros((...args) => this.#call(runtimeMacro, ...args), original, draft);
+  }
+
+  readBehaviorSettings() {
+    return readBehaviors((...args) => this.#call(runtimeBehaviors, ...args));
+  }
+
+  // `draft` entries may set `reset` to return to the devicetree definition.
+  saveBehaviorSettings(original, draft) {
+    return saveBehaviors((...args) => this.#call(runtimeBehaviors, ...args), original, draft);
+  }
+
+  readCombos() {
+    return readCombos((...args) => this.#call(runtimeCombo, ...args));
+  }
+
+  saveCombos(original, draft) {
+    return saveCombos((...args) => this.#call(runtimeCombo, ...args), original, draft);
+  }
+
+  async readConnectionSettings() {
+    const profiles = await this.#call(bluetooth, 1, 2);
+    const output = await this.#call(bluetooth, 8, 9);
+    return {
+      priority: first(output, 1, 0) === 0 ? "usb" : "ble",
+      profiles: (profiles.get(1) ?? []).map((entry) => {
+        const profile = decode(entry);
+        return {
+          index: first(profile, 1, 0),
+          name: text(profile, 2),
+          address: text(profile, 3),
+          connected: first(profile, 4, 0) === 1,
+          open: first(profile, 5, 0) === 1,
+          active: first(profile, 6, 0) === 1,
+        };
+      }),
+    };
+  }
+
+  async #changeConnectionSettings(tag, payload) {
+    const result = await this.#call(bluetooth, tag, tag + 1, payload);
+    if (first(result, 1, 0) !== 1) throw new Error("機器が接続設定の変更を拒否しました。");
+  }
+
+  setOutputPriority(priority) {
+    return this.#changeConnectionSettings(7, uint(1, priority === "usb" ? 0 : 1));
+  }
+
+  setProfileName(index, name) {
+    return this.#changeConnectionSettings(2, [...uint(1, index), ...string(2, name)]);
+  }
+
+  switchProfile(index) {
+    return this.#changeConnectionSettings(3, uint(1, index));
+  }
+
+  unpairProfile(index) {
+    return this.#changeConnectionSettings(4, uint(1, index));
+  }
+
+  async #collect(name, readNotification, request) {
+    const index = this.#subsystems.get(name);
+    let timer;
+    let listener;
+    const notifications = new Promise((resolve, reject) => {
+      listener = (source, payload) => {
+        if (source !== index) return;
+        const result = readNotification(payload);
+        if (result !== undefined) resolve(result);
+      };
+      this.#listeners.add(listener);
+      timer = setTimeout(() => reject(new Error("機器から設定を取得できませんでした。")), this.#serial.requestTimeout + 500);
+    });
+    try {
+      const [result] = await Promise.all([notifications, request()]);
+      return result;
+    } finally {
+      clearTimeout(timer);
+      this.#listeners.delete(listener);
+    }
+  }
+
+  async keymap() {
+    return (await this.#readKeymap()).layers;
+  }
+
+  async #readKeymap() {
+    const response = await this.#serial.request(keymapTag, uint(1, 1));
+    if (!response.has(1)) throw new Error("キーマップを取得できませんでした。");
+    const keymap = nested(response, 1);
+    const layers = (keymap.get(1) ?? []).map((entry) => {
+      const layer = decode(entry);
+      const id = first(layer, 1, 0);
+      const bindings = (layer.get(3) ?? []).map((entry) => {
+        const binding = decode(entry);
+        return {
+          behaviorId: zigzag(first(binding, 1, 0)),
+          param1: first(binding, 2, 0),
+          param2: first(binding, 3, 0),
+        };
+      });
+      return { id, name: text(layer, 2) || `レイヤー ${id}`, bindings, keys: bindings.length };
+    });
+    return { layers, maxLayerNameLength: first(keymap, 3, 0) };
+  }
+
+  async keymapEditor() {
+    const keymap = await this.#readKeymap();
+    const response = await this.#serial.request(keymapTag, uint(6, 1));
+    const layouts = nested(response, 6);
+    const active = first(layouts, 1, 0);
+    const physical = (layouts.get(2) ?? []).map((entry) => {
+      const layout = decode(entry);
+      return {
+        name: text(layout, 1),
+        keys: (layout.get(2) ?? []).map((entry) => {
+          const key = decode(entry);
+          const dimensions = ["width", "height", "x", "y", "rotation", "originX", "originY"];
+          return Object.fromEntries(dimensions.map((name, i) => [name, zigzag(first(key, i + 1, 0))]));
+        }),
+      };
+    });
+    if (!physical[active]?.keys.length) throw new Error("実機の物理レイアウトを取得できませんでした。");
+
+    const list = await this.#serial.request(behaviorsTag, uint(1, 1));
+    const behaviors = new Map();
+    for (const id of nested(list, 1).get(1) ?? []) {
+      const response = await this.#serial.request(behaviorsTag, message(2, uint(1, id)));
+      const detail = nested(response, 2);
+      if (!response.has(2)) continue;
+      behaviors.set(id, {
+        id,
+        name: text(detail, 2) || `Behavior ${id}`,
+        sets: (detail.get(3) ?? []).map((set) => {
+          const fields = decode(set);
+          return [1, 2].map((field) => (fields.get(field) ?? []).map(parseParameter));
+        }),
+      });
+    }
+    await this.#applyRuntimeBehaviors(behaviors, keymap.layers);
+    return { ...keymap, layout: physical[active], behaviors };
+  }
+
+  // Stored names replace devicetree names; unused free slots are marked hidden.
+  async #applyRuntimeBehaviors(behaviors, layers) {
+    if (!this.supportsRuntimeBehaviors) return;
+    let runtime;
+    try {
+      runtime = await this.readBehaviorSettings();
+    } catch {
+      return;
+    }
+    let used = null;
+    try {
+      const combos = this.supportsCombos ? await this.readCombos() : undefined;
+      const macros = this.supportsMacros ? (await this.readMacros()).macros : undefined;
+      used = usedBehaviorIds({ layers, combos, macros });
+    } catch {
+      // Without every reference, nothing counts as unused.
+    }
+    applyRuntimeBehaviors(behaviors, runtime, used);
+  }
+
+  async saveKeymap(changes, renames = []) {
+    const dirty = await this.#serial.request(keymapTag, uint(3, 1));
+    if (first(dirty, 3, 0)) {
+      throw new Error("機器に未保存のキー編集があります。元の画面で保存または破棄してから再試行してください。");
+    }
+    const current = await this.keymap();
+    for (const { layerId, original } of renames) {
+      if (current.find(({ id }) => id === layerId)?.name !== original) {
+        throw new Error("機器側のレイヤー名が変わりました。読み直してください。");
+      }
+    }
+    for (const { layerId, position, original } of changes) {
+      const binding = current.find((layer) => layer.id === layerId)?.bindings[position];
+      if (!sameBinding(binding, original)) throw new Error("機器側の割り当てが変わりました。読み直してください。");
+    }
+    try {
+      for (const { layerId, name } of renames) {
+        const response = await this.#serial.request(keymapTag, message(12, [
+          ...uint(1, layerId), ...string(2, name),
+        ]));
+        if (first(response, 12) !== 0) throw new Error("レイヤー名を機器が受け付けませんでした。");
+      }
+      for (const { layerId, position, binding } of changes) {
+        const response = await this.#serial.request(keymapTag, message(2, [
+          ...uint(1, layerId),
+          ...uint(2, position),
+          ...message(3, [...sint(1, binding.behaviorId), ...uint(2, binding.param1), ...uint(3, binding.param2)]),
+        ]));
+        if (first(response, 2) !== 0) {
+          throw new Error(`キー ${position + 1} の割り当てを機器が受け付けませんでした。`);
+        }
+      }
+      const saved = await this.#serial.request(keymapTag, uint(4, 1));
+      if (!first(nested(saved, 4), 1)) throw new Error("キーマップを保存できませんでした。");
+    } catch (error) {
+      try {
+        const discarded = await this.#serial.request(keymapTag, uint(5, 1));
+        if (!first(discarded, 5)) throw new Error();
+      } catch {
+        throw new Error(`${error.message} 機器の一時変更を破棄できたか確認できませんでした。`);
+      }
+      throw error;
+    }
+    return this.keymap();
+  }
+
+  async #processors() {
+    const processors = new Map();
+    return this.#collect("cormoran_rip", (payload) => {
+      const processor = nested(nested(payload, 1), 1);
+      const name = text(processor, 2);
+      if (!processorNames.includes(name)) return;
+      processors.set(name, {
+        id: first(processor, 1, 0),
+        multiplier: first(processor, 3, 0),
+        divisor: first(processor, 4, 1),
+      });
+      if (processors.size === processorNames.length) return processors;
+    }, () => this.#call("cormoran_rip", 1, 2));
+  }
+
+  async #cpiSetting() {
+    const index = this.#subsystems.get("cormoran__pmw3610");
+    const scope = [...uint(1, index), ...string(3, "cpi"), ...uint(4, allSources)];
+    return this.#collect("cormoran_custom_settings", (payload) => {
+      const notification = nested(payload, 1);
+      if (first(notification, 1, 0) !== 0) return;
+      const setting = nested(notification, 2);
+      const key = text(setting, 2);
+      if (first(setting, 1, 0) === index && (key === "cpi" || key.startsWith("cpi@"))) {
+        return parseSetting(setting);
+      }
+    }, () => this.#call("cormoran_custom_settings", 1, 2, message(1, scope)));
+  }
+
+  // zmk-module-rokibo-trackball: GetInfo (1) and SetConfig (2) answer with Info (2); Save is 3.
+  async #scrollLayerSetting() {
+    if (!this.#subsystems.has(trackball)) return null;
+    const info = await this.#call(trackball, 1, 2);
+    const config = nested(info, 1);
+    return {
+      value: first(config, 1, 0),
+      config: { scrollTick: first(config, 2, 0), invertScrollX: Boolean(first(config, 3, 0)) },
+    };
+  }
+
+  async #writeScrollLayers(setting, value) {
+    const { scrollTick, invertScrollX } = setting.config;
+    const config = [...uint(1, value), ...uint(2, scrollTick), ...uint(3, invertScrollX ? 1 : 0)];
+    try {
+      await this.#call(trackball, 2, 2, message(1, config));
+      await this.#call(trackball, 3, 2);
+    } catch (error) {
+      await this.#call(trackball, 4, 2).catch(() => {});
+      throw error;
+    }
+  }
+
+  async read() {
+    const layers = await this.keymap();
+    const processors = await this.#processors();
+    let scrollLayerError;
+    const scrollLayers = await this.#scrollLayerSetting().catch((error) => {
+      scrollLayerError = `スクロールレイヤーを取得できませんでした。 ${error.message}`;
+      return null;
+    });
+    // With a dongle the sensor may be asleep or disconnected. Keep other fields usable.
+    const cpi = await this.#cpiSetting().catch(() => null);
+    return { layers, processors, scrollLayers, scrollLayerError, cpi };
+  }
+
+  async #writeSetting(setting, value) {
+    const reference = [...uint(1, setting.namespace), ...string(2, setting.key), ...uint(3, setting.source)];
+    await this.#call("cormoran_custom_settings", 3, 2, [
+      ...message(1, reference), ...message(2, uint(2, value)), ...uint(3, 1),
+    ]);
+  }
+
+  async #writeScaling(processor, value) {
+    const [multiplier, divisor] = toFraction(value);
+    const fields = [
+      [4, divisor, processor.divisor],
+      [3, multiplier, processor.multiplier],
+    ].filter(([, next, previous]) => next !== previous);
+    const writeMemory = (tag, number) => this.#call("cormoran_rip", tag, tag + 1, [
+      ...uint(1, processor.id), ...uint(2, number), ...uint(3, 1),
+    ]);
+    // Stage both parts of the ratio in RAM before saving them together.
+    try {
+      for (const [tag, next] of fields) await writeMemory(tag, next);
+      await this.#call("cormoran_rip", 20, 21);
+    } catch (error) {
+      try {
+        for (const [tag, , previous] of fields) await writeMemory(tag, previous);
+        await this.#call("cormoran_rip", 20, 21);
+      } catch {
+        throw new Error(`${error.message} 元の倍率に戻せたか確認できませんでした。`);
+      }
+      throw error;
+    }
+  }
+
+  async save(snapshot, changes) {
+    const results = new Map();
+    const operations = [
+      ["cpi", (value) => this.#writeSetting(snapshot.cpi, value)],
+      ["mouse", (value) => this.#writeScaling(snapshot.processors.get("mouse"), value)],
+      ["scrollLayers", (value) => this.#writeScrollLayers(snapshot.scrollLayers, value)],
+      ["scroll", (value) => this.#writeScaling(snapshot.processors.get("scroll"), value)],
+    ];
+    for (const [field, write] of operations) {
+      if (!changes.has(field)) continue;
+      try {
+        await write(changes.get(field));
+        results.set(field, null);
+      } catch (error) {
+        results.set(field, error.message);
+      }
+    }
+    return results;
+  }
+}
+
+export function sameBinding(a, b) {
+  return !!a && !!b && a.behaviorId === b.behaviorId && a.param1 === b.param1 && a.param2 === b.param2;
+}
+
+function parseParameter(entry) {
+  const fields = decode(entry);
+  const name = text(fields, 1);
+  if (fields.has(3)) return { kind: "constant", name, value: first(fields, 3) };
+  if (fields.has(4)) {
+    const range = nested(fields, 4);
+    return { kind: "range", name, min: first(range, 1, 0) | 0, max: first(range, 2, 0) | 0 };
+  }
+  if (fields.has(5)) return { kind: "hid", name };
+  if (fields.has(6)) return { kind: "layer", name };
+  return { kind: "nil", name };
+}
+
+function parseSetting(setting) {
+  const value = first(nested(setting, 9), 2);
+  if (value === undefined) throw new Error("設定値を読み取れませんでした。");
+  return {
+    namespace: first(setting, 1, 0),
+    key: text(setting, 2),
+    source: first(setting, 10, 0),
+    value,
+  };
+}
+
+export function toFraction(value) {
+  const numerator = Math.round(value * 100);
+  let a = numerator;
+  let b = 100;
+  while (b) [a, b] = [b, a % b];
+  return [numerator / a, 100 / a];
+}
