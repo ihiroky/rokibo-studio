@@ -21,21 +21,13 @@
           <div>Rokibo Studio</div>
         </div>
         <nav aria-label="設定メニュー">
-          <a href="#trackball" aria-current="page">トラックボール</a>
           <a href="#keymap">キーマップ</a>
-          <a href="#behaviors">キー動作</a>
+          <a href="#behaviors">キー操作</a>
           <a href="#combos">マクロとコンボ</a>
+          <a href="#trackball" aria-current="page">トラックボール</a>
           <a href="#connection">接続</a>
         </nav>
         <div class="header-connection">
-          <label class="theme-picker">
-            <span class="visually-hidden">表示テーマ</span>
-            <select id="theme-select">
-              <option value="system">システム</option>
-              <option value="light">ライト</option>
-              <option value="dark">ダーク</option>
-            </select>
-          </label>
           <div class="header-status">
             <span id="status-dot" class="status-dot" aria-hidden="true"></span>
             <span id="device-status" role="status">未接続</span>
@@ -50,6 +42,38 @@
               </div>
             </details>
           </div>
+          <fieldset class="theme-picker">
+            <legend class="visually-hidden">表示テーマ</legend>
+            <label title="システム">
+              <input class="visually-hidden" type="radio" name="theme" value="system" checked>
+              <span class="theme-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="13" rx="2"/>
+                  <path d="M12 17v4m-4 0h8"/>
+                </svg>
+              </span>
+              <span class="visually-hidden">システム</span>
+            </label>
+            <label title="ライト">
+              <input class="visually-hidden" type="radio" name="theme" value="light">
+              <span class="theme-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4"/>
+                  <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/>
+                </svg>
+              </span>
+              <span class="visually-hidden">ライト</span>
+            </label>
+            <label title="ダーク">
+              <input class="visually-hidden" type="radio" name="theme" value="dark">
+              <span class="theme-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20.9 13.3A9 9 0 0 1 10.7 3.1a9 9 0 1 0 10.2 10.2Z"/>
+                </svg>
+              </span>
+              <span class="visually-hidden">ダーク</span>
+            </label>
+          </fieldset>
         </div>
       </div>
     </header>
@@ -135,10 +159,7 @@
             </div>
           </div>
           <div class="keyboard-panel card">
-            <div class="keyboard-header">
-              <h2 id="physical-layout">物理レイアウト</h2>
-              <span class="hint" id="keymap-count" role="status"></span>
-            </div>
+            <p class="hint" id="keymap-count" role="status"></p>
             <div class="keyboard-overflow" id="keyboard-overflow" tabindex="0" role="region" aria-label="キーボードの物理配列">
               <div class="keyboard" id="keyboard"></div>
             </div>

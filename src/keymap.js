@@ -90,7 +90,6 @@ export function keymapView({ working, busy, feedback, onLayersRead }) {
       label.append(radio, layer.name);
       layerPicker.append(label);
     }
-    element("physical-layout").textContent = data.layout.name || "物理レイアウト";
     renderBoard();
   }
 

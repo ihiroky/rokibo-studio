@@ -20,21 +20,23 @@
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLORS[theme]);
   };
 
-  apply(readPreference());
+  let preference = readPreference();
+  apply(preference);
   media.addEventListener("change", () => {
-    if (readPreference() === "system") apply("system");
+    if (preference === "system") apply(preference);
   });
 
   document.addEventListener("DOMContentLoaded", () => {
-    const select = document.getElementById("theme-select");
-    if (!select) return;
-    select.value = readPreference();
-    select.addEventListener("change", () => {
+    const picker = document.querySelector(".theme-picker");
+    if (!picker) return;
+    picker.querySelector(`input[value="${preference}"]`).checked = true;
+    picker.addEventListener("change", (event) => {
+      preference = event.target.value;
       try {
-        if (select.value === "system") localStorage.removeItem(STORAGE_KEY);
-        else localStorage.setItem(STORAGE_KEY, select.value);
+        if (preference === "system") localStorage.removeItem(STORAGE_KEY);
+        else localStorage.setItem(STORAGE_KEY, preference);
       } catch {}
-      apply(select.value);
+      apply(preference);
     });
   });
 })();
