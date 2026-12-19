@@ -58,3 +58,7 @@ pnpm test
 ```
 
 テストでは Studio RPC を模したシリアルストリームを使い、設定の発見、読み出し、保存に送るメッセージを検証します。
+
+## 謝辞
+
+Rokibo Studio は [DYA Studio](https://github.com/cormoran/dya-studio/compare/main...te9no:dya-studio:main) やその周辺モジュールを参考に設計させてもらいました。メンテナの cormoran さん、DYA Studio の開発チームに感謝します。
