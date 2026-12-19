@@ -101,7 +101,34 @@ h1, h2 { margin: 0; line-height: 1.2; }
 .brand-logo { display: block; block-size: 2.6rem; inline-size: auto; flex: none; }
 :root:not([data-theme="light"]) .brand-logo-light,
 :root[data-theme="light"] .brand-logo-dark { display: none; }
-.theme-picker select { inline-size: auto; min-block-size: 2.75rem; padding-block: .4rem; font-size: .9rem; }
+.theme-picker { display: flex; flex: none; gap: .2rem; margin-inline-start: auto; }
+.theme-picker label { position: relative; cursor: pointer; }
+.theme-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  border: 1px solid transparent;
+  border-radius: .55rem;
+  color: var(--muted);
+}
+.theme-icon svg {
+  inline-size: 1.2rem;
+  block-size: 1.2rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.theme-picker label:hover .theme-icon { background: var(--surface); color: var(--text); }
+.theme-picker input:checked + .theme-icon {
+  background: var(--accent-bg);
+  border-color: var(--control-border);
+  box-shadow: inset 0 -.16rem var(--accent);
+  color: var(--text);
+}
+.theme-picker input:focus-visible + .theme-icon { outline: 3px solid var(--accent); outline-offset: 2px; }
 .site-header nav { grid-area: menu; display: flex; flex-wrap: wrap; gap: .3rem; }
 .site-header nav a {
   display: flex;
@@ -310,12 +337,15 @@ input::placeholder { color: var(--muted); }
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "brand" "status" "menu";
   }
-  .header-connection { justify-self: stretch; justify-content: space-between; }
+  .header-connection { flex-wrap: wrap; column-gap: .45rem; justify-self: stretch; justify-content: space-between; }
+  .theme-icon { inline-size: 2.5rem; }
   .settings-grid { grid-template-columns: 1fr; }
   .card { padding: 1rem; }
 }
 @media (forced-colors: active) {
   nav [aria-current="page"], .layer-option:has(:checked) { border: 2px solid Highlight; }
+  .theme-picker input:checked + .theme-icon { border: 2px solid Highlight; }
+  .theme-picker input:focus-visible + .theme-icon { outline-color: Highlight; }
   .output-priority [aria-pressed="true"] { border: 2px solid Highlight; }
   :focus-visible { outline-color: Highlight; }
 }
@@ -340,6 +370,7 @@ input::placeholder { color: var(--muted); }
 .keymap-display select { inline-size: auto; }
 .shift-display { display: inline-flex; align-items: center; gap: .45rem; min-block-size: 2.75rem; }
 .keyboard-panel { padding: clamp(.65rem, 2vw, 1.35rem); }
+#keymap-count { margin-block: 0; text-align: end; }
 .keyboard-header {
   display: flex;
   justify-content: space-between;
