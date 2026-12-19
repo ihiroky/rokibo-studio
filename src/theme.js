@@ -27,11 +27,11 @@
   });
 
   document.addEventListener("DOMContentLoaded", () => {
-    const picker = document.querySelector(".theme-picker");
-    if (!picker) return;
-    picker.querySelector(`input[value="${preference}"]`).checked = true;
-    picker.addEventListener("change", (event) => {
-      preference = event.target.value;
+    const select = document.getElementById("theme-select");
+    if (!select) return;
+    select.value = preference;
+    select.addEventListener("change", () => {
+      preference = select.value;
       try {
         if (preference === "system") localStorage.removeItem(STORAGE_KEY);
         else localStorage.setItem(STORAGE_KEY, preference);
