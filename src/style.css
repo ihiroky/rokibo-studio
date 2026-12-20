@@ -82,7 +82,11 @@ h1, h2 { margin: 0; line-height: 1.2; }
 }
 .skip-link:focus { transform: none; }
 
-.shell { min-block-size: 100vh; }
+.shell {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100vh;
+}
 .site-header {
   background: var(--header);
   border-block-end: 1px solid var(--border);
@@ -222,10 +226,17 @@ h1, h2 { margin: 0; line-height: 1.2; }
 .status-dot[data-state="connected"] { background: var(--ok); }
 .status-dot[data-state="demo"] { background: var(--accent); }
 
-main {
+main,
+.site-footer {
   inline-size: min(100%, 100rem);
   margin-inline: auto;
   padding: clamp(1rem, 3vw, 2.5rem);
+}
+.site-footer {
+  margin-block-start: auto;
+  color: var(--muted);
+  font-size: .85rem;
+  text-align: center;
 }
 .topbar {
   display: flex;
