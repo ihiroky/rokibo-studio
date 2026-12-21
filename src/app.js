@@ -62,7 +62,7 @@ const connection = connectionView({ working, busy: () => busy, feedback });
 
 function navigate(focus = false) {
   const hash = location.hash.slice(1);
-  const page = Object.hasOwn(pages, hash) ? hash : "trackball";
+  const page = Object.hasOwn(pages, hash) ? hash : "keymap";
   for (const id of Object.keys(pages)) element(id).hidden = page !== id;
   for (const link of document.querySelectorAll("nav a")) {
     if (link.hash === `#${page}`) link.setAttribute("aria-current", "page");
