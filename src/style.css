@@ -558,6 +558,18 @@ input::placeholder { color: var(--muted); }
   color: var(--text);
 }
 .wide-dialog::backdrop { background: var(--backdrop); }
+.progress-dialog {
+  inline-size: min(26rem, calc(100% - 2rem));
+  margin: auto;
+  padding: 1.4rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: .75rem;
+}
+.progress-dialog::backdrop { background: var(--backdrop); }
+.progress-dialog h2 { font-size: 1.15rem; }
+.progress-dialog progress { inline-size: 100%; margin-block: .8rem; accent-color: var(--accent); }
 .wide-dialog h2 { font-size: 1.15rem; }
 .wide-dialog summary { cursor: pointer; font-weight: 650; }
 .behavior-field { margin-block-start: .85rem; }
