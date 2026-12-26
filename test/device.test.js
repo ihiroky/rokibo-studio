@@ -18,12 +18,13 @@ const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
 
-function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, displayValues, resetResult = 1, failDiscard = false } = {}) {
+function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
   const sensorValues = {
     cpi: 600, report_interval_min_ms: 8,
     run_downshift_ms: 128, rest1_downshift_ms: 5000, rest2_downshift_ms: 17000,
     rest1_sample_ms: 40, rest2_sample_ms: 100, rest3_sample_ms: 500,
+    ...(forceAwake && { force_awake: false }),
   };
   let mask = 64;
   let stagedMask = mask;
@@ -49,7 +50,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
   const customBody = (index, payload) => [...uint(1, index), ...message(2, payload)];
   const notify = (index, payload) => send(message(2, message(custom, message(1, customBody(index, payload)))));
   const setting = (index, key, value, source) => [
-    ...uint(1, index), ...string(2, key), ...message(9, uint(2, value)), ...uint(10, source),
+    ...uint(1, index), ...string(2, key), ...message(9, typeof value === "boolean" ? uint(3, Number(value)) : uint(2, value)), ...uint(10, source),
   ];
 
   function readRequest(index, data) {
@@ -162,7 +163,10 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     assert.equal(first(reference, 3), 2);
     const [field] = text(reference, 2).split("@");
     if (rejectWrites.includes(field)) return message(2);
-    sensorValues[field] = first(nested(write, 2), 2);
+    const value = nested(write, 2);
+    // The firmware rejects a value of another type.
+    assert.equal(value.has(3), typeof sensorValues[field] === "boolean");
+    sensorValues[field] = value.has(3) ? first(value, 3) === 1 : first(value, 2);
     persisted.push(field);
     return message(2);
   }
@@ -352,7 +356,7 @@ test("fetches sensor settings lost from the list, then saves them one at a time"
   const device = await RokiboDevice.open(port, () => {});
   try {
     const initial = await device.read();
-    assert.equal(initial.sensor.size, 8);
+    assert.equal(initial.sensor.size, 9);
     assert.equal(initial.sensor.get("report_interval_min_ms").value, 8);
     assert.equal(initial.sensor.get("rest2_sample_ms").value, 100);
     const result = await device.save(initial, new Map([
@@ -363,6 +367,37 @@ test("fetches sensor settings lost from the list, then saves them one at a time"
     assert.match(result.get("rest3_sample_ms"), /受け付けません/);
     assert.deepEqual(port.persisted, ["report_interval_min_ms", "rest2_sample_ms"]);
     assert.equal((await device.read()).sensor.get("report_interval_min_ms").value, 0);
+  } finally {
+    await device.close();
+  }
+});
+
+test("turns the sensor's RUN mode hold on and off", async () => {
+  const port = mockPort({ dropFromList: ["force_awake"] });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    let data = await device.read();
+    assert.equal(data.sensor.get("force_awake").value, false);
+    for (const value of [true, false]) {
+      const result = await device.save(data, new Map([["force_awake", value]]));
+      assert.equal(result.get("force_awake"), null);
+      data = await device.read();
+      assert.equal(data.sensor.get("force_awake").value, value);
+    }
+    assert.deepEqual(port.persisted, ["force_awake", "force_awake"]);
+  } finally {
+    await device.close();
+  }
+});
+
+test("reads the other sensor settings without a long wait when the driver has no RUN mode hold", async () => {
+  const device = await RokiboDevice.open(mockPort({ forceAwake: false }), () => {});
+  try {
+    const start = performance.now();
+    const data = await device.read();
+    assert.ok(performance.now() - start < 4000);
+    assert.equal(data.sensor.size, 8);
+    assert.equal(data.sensor.has("force_awake"), false);
   } finally {
     await device.close();
   }

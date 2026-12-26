@@ -94,6 +94,11 @@
                 <input id="report-interval" name="report_interval_min_ms" type="number" min="0" max="1000" step="1" placeholder="—" required disabled aria-describedby="report-interval-hint">
                 <p class="hint" id="report-interval-hint">移動量を送る間隔の下限。大きくすると送信回数が減り、カーソルの動きは粗くなります。</p>
               </div>
+              <div class="behavior-field">
+                <label class="combo-toggle"><input name="force_awake" type="checkbox" disabled aria-describedby="force-awake-hint force-awake-state"> 操作中はセンサーを休止させない</label>
+                <p class="hint" id="force-awake-hint">ボールの動かし始めの反応が速くなりますが、電池の消費は増えます。キーやボールの操作が約30秒ないと、通常の休止に戻ります。ドングルを使う場合、左側のキー操作は数えません。</p>
+                <p class="field-state" id="force-awake-state" hidden>この設定を取得できませんでした。対応ファームウェアに更新するか、読み直してください。</p>
+              </div>
               <details class="combo-global">
                 <summary>休止の詳細設定</summary>
                 <p class="hint">ボールが止まると、センサーは休止1、休止2、休止3の順に移ります。早く休止し、読み取り間隔を長くするほど消費電力は減りますが、動かし始めの反応は遅くなります。</p>
