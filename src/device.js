@@ -3,7 +3,7 @@ import { StudioSerial } from "./serial.js";
 import { readCombos, saveCombos } from "./combo-rpc.js";
 import { readBehaviors, saveBehaviors, subsystem as runtimeBehaviors } from "./behavior-rpc.js";
 import { readMacros, saveMacros } from "./macro-rpc.js";
-import { applyRuntimeBehaviors, usedBehaviorIds } from "./behavior-catalog.js";
+import { applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
 
 // Tags from the ZMK Studio, cormoran custom settings and runtime input processor
 // protobuf schemas pinned by the firmware manifest.
@@ -312,7 +312,7 @@ export class RokiboDevice {
     try {
       const combos = this.supportsCombos ? await this.readCombos() : undefined;
       const macros = this.supportsMacros ? (await this.readMacros()).macros : undefined;
-      used = usedBehaviorIds({ layers, combos, macros });
+      used = usedBehaviorKeys({ layers, combos, macros });
     } catch {
       // Without every reference, nothing counts as unused.
     }

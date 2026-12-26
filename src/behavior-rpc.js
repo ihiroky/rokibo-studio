@@ -1,15 +1,32 @@
 // Runtime hold-tap, mod-morph and tap-dance rules served by the
 // zmk-module-runtime-behaviors firmware module. Field numbers follow
 // modules/zmk-module-runtime-behaviors/proto/ihiroky/runtime_behaviors/runtime_behaviors.proto.
+// A hold-tap is a behavior of its own. All tap dances share one behavior, as do all mod-morphs;
+// the binding's first parameter is the definition ID.
 import { decode, first, message, nested, repeatedUint, sint, string, text, uint, zigzag } from "./protobuf.js";
 
 export const subsystem = "ihiroky__runtime_behaviors";
-export const tapDanceMaxBindings = 5;
 export const maxNameBytes = 32;
 export const flavors = ["hold-preferred", "balanced", "tap-preferred", "tap-unless-interrupted"];
 
 const request = { list: 1, get: 2, set: 3, reset: 4, save: 5, discard: 6, setName: 7 };
 const response = { list: 2, behavior: 3, status: 4 };
+
+const definitionKinds = ["mod-morph", "tap-dance"];
+
+const definitionKey = (behaviorId, definitionId) => `${behaviorId}:${definitionId}`;
+
+// An ID without a definition: a free slot for a new one.
+export function blankDefinition({ kind, behaviorId, capacity }, definitionId) {
+  const entry = {
+    key: definitionKey(behaviorId, definitionId), behaviorId, definitionId, kind,
+    customized: false, unsaved: false, fixedBindings: false, name: "",
+  };
+  const unset = () => ({ behaviorId: 0, param1: 0, param2: 0 });
+  return kind === "tap-dance"
+    ? { ...entry, capacity, tappingTermMs: 200, bindings: [unset()] }
+    : { ...entry, normal: unset(), morph: unset(), mods: 0, keepMods: 0 };
+}
 
 function readBinding(fields) {
   return { behaviorId: first(fields, 1, 0), param1: first(fields, 2, 0), param2: first(fields, 3, 0) };
@@ -19,7 +36,7 @@ function writeBinding(field, { behaviorId, param1, param2 }) {
   return message(field, [...uint(1, behaviorId), ...uint(2, param1 >>> 0), ...uint(3, param2 >>> 0)]);
 }
 
-export function decodeBehavior(fields) {
+export function decodeBehavior(fields, capacity) {
   const behaviorId = first(fields, 1, 0);
   const entry = {
     key: String(behaviorId),
@@ -29,6 +46,8 @@ export function decodeBehavior(fields) {
     fixedBindings: Boolean(first(fields, 4, 0)),
     name: text(fields, 7),
   };
+  const definitionId = first(fields, 8, 0);
+  const definition = { key: definitionKey(behaviorId, definitionId), definitionId };
   const rules = nested(fields, 6);
   if (rules.has(1)) {
     const ht = nested(rules, 1);
@@ -51,6 +70,7 @@ export function decodeBehavior(fields) {
     const mm = nested(rules, 2);
     return {
       ...entry,
+      ...definition,
       kind: "mod-morph",
       normal: readBinding(nested(mm, 1)),
       morph: readBinding(nested(mm, 2)),
@@ -62,8 +82,9 @@ export function decodeBehavior(fields) {
     const td = nested(rules, 3);
     return {
       ...entry,
+      ...definition,
       kind: "tap-dance",
-      capacity: first(fields, 5, 0),
+      capacity,
       tappingTermMs: first(td, 1, 0),
       bindings: (td.get(2) ?? []).map((binding) => readBinding(decode(binding))),
     };
@@ -107,6 +128,11 @@ export function sameBehavior(a, b) {
 
 export const nameBytes = (name) => new TextEncoder().encode(name).length;
 
+// The definition ID has a different field number in each request.
+const target = (behaviorId, definitionId, field) => [
+  ...uint(1, behaviorId), ...(definitionId ? uint(field, definitionId) : []),
+];
+
 // `call(requestTag, responseTag, body)` sends one request to the subsystem.
 export async function readBehaviors(call) {
   const list = await call(request.list, response.list, []);
@@ -114,11 +140,23 @@ export async function readBehaviors(call) {
   for (const id of repeatedUint(list, 1)) {
     behaviors.push(decodeBehavior(await call(request.get, response.behavior, uint(1, id))));
   }
+  for (const data of list.get(2) ?? []) {
+    const fields = decode(data);
+    const set = {
+      behaviorId: first(fields, 1, 0), kind: definitionKinds[first(fields, 2, 0)], capacity: first(fields, 4, 0),
+    };
+    const defined = new Set(repeatedUint(fields, 5));
+    for (let id = 0; id < first(fields, 3, 0); id++) {
+      behaviors.push(defined.has(id)
+        ? decodeBehavior(await call(request.get, response.behavior, target(set.behaviorId, id, 2)), set.capacity)
+        : blankDefinition(set, id));
+    }
+  }
   return behaviors;
 }
 
-// `draft` entries may set `reset` to return to the devicetree definition and
-// clear the name, or `added` to store the rules even when they match it.
+// `draft` entries may set `reset` to return a hold-tap to devicetree or delete a
+// definition, or `added` to store the rules even when they match the original.
 export async function saveBehaviors(call, original, draft) {
   const current = new Map((await readBehaviors(call)).map((entry) => [entry.key, entry]));
   const before = new Map(original.map((entry) => [entry.key, entry]));
@@ -131,13 +169,13 @@ export async function saveBehaviors(call, original, draft) {
   try {
     for (const entry of changed) {
       if (entry.reset) {
-        await call(request.reset, response.behavior, uint(1, entry.behaviorId));
+        await call(request.reset, response.behavior, target(entry.behaviorId, entry.definitionId, 2));
       } else {
         if (writesRules(entry)) {
-          await call(request.set, response.behavior, [...uint(1, entry.behaviorId), ...message(2, encodeRules(entry))]);
+          await call(request.set, response.behavior, [...target(entry.behaviorId, entry.definitionId, 3), ...message(2, encodeRules(entry))]);
         }
         if ((entry.name ?? "") !== (before.get(entry.key).name ?? "")) {
-          await call(request.setName, response.behavior, [...uint(1, entry.behaviorId), ...string(2, entry.name ?? "")]);
+          await call(request.setName, response.behavior, [...target(entry.behaviorId, entry.definitionId, 3), ...string(2, entry.name ?? "")]);
         }
       }
     }

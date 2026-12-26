@@ -117,7 +117,7 @@ export function comboView({ working, busy, feedback, onSaved }) {
       const scope = combo.layerMask ? ids.map(layerCaption).join("、") : "全レイヤー";
       const preview = keymap.layers.find(({ id }) => ids.includes(id)) ?? keymap.layers[0];
       const { primary, secondary } = describeBinding(combo.binding);
-      summary.textContent = `${captionForPositions(combo.positions, preview)} → ${primary}${secondary ? ` / ${secondary}` : ""} · ${scope}${combo.enabled ? "" : " · 無効"}`;
+      summary.textContent = !combo.positions.length ? "割り当てた動作がファームウェアにないため、内容を読み取れません。編集して設定し直すか、削除してください。" : `${captionForPositions(combo.positions, preview)} → ${primary}${secondary ? ` / ${secondary}` : ""} · ${scope}${combo.enabled ? "" : " · 無効"}`;
       edit.append(title, summary);
       edit.addEventListener("click", () => openEditor(combo));
       row.append(edit);

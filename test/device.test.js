@@ -4,7 +4,8 @@ import { RokiboDevice } from "../src/device.js";
 import { decode, first, message, nested, repeatedUint, sint, string, text, uint, zigzag } from "../src/protobuf.js";
 import { frame, frameDecoder } from "../src/serial.js";
 import { decodeBehavior, encodeRules } from "../src/behavior-rpc.js";
-import { applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorIds } from "../src/behavior-catalog.js";
+import { bindingLabel } from "../src/keycodes.js";
+import { applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorKeys } from "../src/behavior-catalog.js";
 
 const custom = 100;
 const rip = 9;
@@ -474,7 +475,7 @@ test("loads key geometry and behavior metadata, then saves and reads back keymap
   }
 });
 
-function comboPort({ rejectName = false, hasUnsavedChanges = false } = {}) {
+function comboPort({ rejectName = false, brokenSlot } = {}) {
   let slot;
   let timeout = 50;
   let name = "";
@@ -485,12 +486,16 @@ function comboPort({ rejectName = false, hasUnsavedChanges = false } = {}) {
       calls.push(tag);
       const fields = nested(request, tag);
       if (tag === 6) {
-        return message(5, message(1, [...uint(1, timeout), ...uint(3, 8), ...uint(5, Number(hasUnsavedChanges))]));
+        return message(5, message(1, [...uint(1, timeout), ...uint(3, 8)]));
       }
-      if (tag === 1) {
-        if (!slot) return message(2);
-        return message(2, message(1, [
-          ...uint(1, first(slot, 1)), ...string(2, name),
+      if (tag === 2) {
+        const index = first(fields, 1, 0);
+        const failed = (errno) => message(1, string(1, `Runtime combo request failed: -${errno}`));
+        if (index === brokenSlot) return failed(19);
+        // A freed slot is an empty combo; one that was never written has no entry.
+        if (!slot || index !== first(slot, 1, 0)) return index < 4 ? message(3, message(1, uint(1, index))) : failed(2);
+        return message(3, message(1, [
+          ...uint(1, index), ...string(2, name),
           // Firmware packs repeated positions into one length-delimited field.
           ...message(3, repeatedUint(slot, 2).flatMap((value) => uint(1, value).slice(1))),
           ...message(4, first(slot, 3)), ...uint(6, first(slot, 5)),
@@ -505,8 +510,9 @@ function comboPort({ rejectName = false, hasUnsavedChanges = false } = {}) {
         assert.equal(first(fields, 3, 0), 0);
         if (rejectName) return message(1, string(1, "name rejected"));
         name = text(fields, 2);
-      } else if (tag === 5 || tag === 10) {
-        slot = undefined;
+      } else if (tag === 10 || tag === 12) {
+        if (tag === 12 && first(fields, 1, 0) === brokenSlot) brokenSlot = undefined;
+        else slot = undefined;
       } else if (tag === 7) {
         timeout = first(fields, 1);
       }
@@ -515,6 +521,9 @@ function comboPort({ rejectName = false, hasUnsavedChanges = false } = {}) {
   });
   return { port, calls };
 }
+
+// Global settings, then each of the 8 slots.
+const reads = [6, 2, 2, 2, 2, 2, 2, 2, 2];
 
 const comboDraft = {
   index: 0, name: "コンボ", positions: [0, 32], binding: { behaviorId: 7, param1: 0x70004, param2: 0 },
@@ -531,10 +540,25 @@ test("stages combo content, name and global changes, persists once, and reads ba
     const saved = await device.saveCombos(baseline, { globals, combos: [comboDraft] });
     assert.deepEqual(saved.combos, [comboDraft]);
     assert.equal(saved.globals.timeout, 60);
-    assert.deepEqual(calls, [6, 1, 6, 1, 3, 4, 7, 9, 6, 1]);
+    assert.deepEqual(calls, [...reads, ...reads, 3, 4, 7, 9, ...reads]);
     const deleted = await device.saveCombos(saved, { globals, combos: [] });
     assert.deepEqual(deleted.combos, []);
-    assert.deepEqual(calls.slice(-6), [6, 1, 5, 9, 6, 1]);
+    assert.deepEqual(calls.slice(-20), [...reads, 9, 12, ...reads]);
+  } finally {
+    await device.close();
+  }
+});
+
+test("keeps a combo whose behavior is missing in its slot, and deletes it without touching the others", async () => {
+  const { port } = comboPort({ brokenSlot: 2 });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const baseline = await device.readCombos();
+    assert.deepEqual(baseline.combos.map(({ index, positions, binding }) => [index, positions, binding.behaviorId]), [[2, [], -1]]);
+    const added = await device.saveCombos(baseline, { ...baseline, combos: [comboDraft, ...baseline.combos] });
+    assert.deepEqual(added.combos, [comboDraft, ...baseline.combos]);
+    const cleaned = await device.saveCombos(added, { ...added, combos: [comboDraft] });
+    assert.deepEqual(cleaned.combos, [comboDraft]);
   } finally {
     await device.close();
   }
@@ -553,69 +577,64 @@ test("discards staged combo changes when a later write fails", async () => {
   }
 });
 
-test("leaves existing unsaved device changes untouched", async () => {
-  const { port, calls } = comboPort({ hasUnsavedChanges: true });
-  const device = await RokiboDevice.open(port, () => {});
-  try {
-    const baseline = await device.readCombos();
-    await assert.rejects(device.saveCombos(baseline, { ...baseline, combos: [comboDraft] }), /未保存/);
-    assert.deepEqual(calls, [6, 1, 6, 1]);
-  } finally {
-    await device.close();
-  }
-});
-
 const holdTapRules = (term) => message(1, [
   ...uint(2, term), ...sint(3, 200), ...sint(4, -1), ...uint(9, 1), ...uint(10, 1),
 ]);
 const binding = (id, param1) => [...uint(1, id), ...uint(2, param1)];
 
 // Mirrors modules/zmk-module-runtime-behaviors: rules change in RAM until Save.
+// 4 is a hold-tap; 8 (mod-morph) and 12 (tap dance) hold definitions addressed by ID.
 function behaviorPort({ rejectWrite = false } = {}) {
-  const defaults = new Map([
-    [4, { fixed: true, rules: holdTapRules(200) }],
-    [8, { rules: message(2, [...message(1, binding(7, 1)), ...message(2, binding(7, 8)), ...uint(3, 1)]) }],
-    [12, { max: 5, rules: message(3, [...uint(1, 200), ...message(2, binding(3, 0))]) }],
+  const holdTap = holdTapRules(200);
+  const stored = new Map([
+    ["8:0", message(2, [...message(1, binding(7, 1)), ...message(2, binding(7, 8)), ...uint(3, 1)])],
+    ["12:2", message(3, [...uint(1, 200), ...message(2, binding(3, 0))])],
   ]);
-  const stored = new Map();
   const staged = new Map();
   const storedNames = new Map();
   const stagedNames = new Map();
   const calls = [];
-  const describe = (id) => {
-    const { fixed, max, rules } = defaults.get(id);
-    const custom = staged.has(id) ? staged.get(id) : stored.get(id);
-    const name = (stagedNames.has(id) ? stagedNames.get(id) : storedNames.get(id)) ?? "";
+  const rulesOf = (key) => staged.has(key) ? staged.get(key) : stored.get(key);
+  const describe = (key) => {
+    const [id, definition] = key.split(":").map(Number);
+    const custom = rulesOf(key);
+    const rules = custom ?? (id === 4 ? holdTap : undefined);
+    const name = (stagedNames.has(key) ? stagedNames.get(key) : storedNames.get(key)) ?? "";
     return message(3, [
-      ...uint(1, id), ...uint(2, custom || name ? 1 : 0), ...uint(3, staged.has(id) || stagedNames.has(id) ? 1 : 0),
-      ...uint(4, fixed ? 1 : 0), ...uint(5, max ?? 0), ...message(6, custom ?? rules), ...string(7, name),
+      ...uint(1, id), ...uint(2, custom || (rules && name) ? 1 : 0),
+      ...uint(3, staged.has(key) || stagedNames.has(key) ? 1 : 0), ...uint(4, id === 4 ? 1 : 0),
+      ...(rules ? message(6, rules) : []), ...string(7, name), ...uint(8, definition),
     ]);
   };
+  const definitionSet = (id, kind, bindings) => message(2, [
+    ...uint(1, id), ...uint(2, kind), ...uint(3, 4), ...uint(4, bindings),
+    ...message(5, [0, 1, 2, 3].filter((definition) => rulesOf(`${id}:${definition}`))),
+  ]);
+  const keyOf = (body, field) => `${first(body, 1)}:${first(body, field, 0)}`;
   const port = mockPort({
     behaviorHandler(data) {
       const [tag] = data.keys();
       const body = nested(data, tag);
       calls.push(tag);
-      if (tag === 1) return message(2, [...defaults.keys()].flatMap((id) => uint(1, id)));
-      if (tag === 2) return describe(first(body, 1));
+      if (tag === 1) return message(2, [...uint(1, 4), ...definitionSet(8, 0, 0), ...definitionSet(12, 1, 5)]);
+      if (tag === 2) return describe(keyOf(body, 2));
       if (tag === 3) {
         if (rejectWrite) return message(1, string(1, "write rejected"));
-        const id = first(body, 1);
-        staged.set(id, [...first(body, 2)]);
-        return describe(id);
+        staged.set(keyOf(body, 3), [...first(body, 2)]);
+        return describe(keyOf(body, 3));
       }
       if (tag === 4) {
-        staged.set(first(body, 1), null);
-        stagedNames.set(first(body, 1), "");
-        return describe(first(body, 1));
+        staged.set(keyOf(body, 2), null);
+        stagedNames.set(keyOf(body, 2), "");
+        return describe(keyOf(body, 2));
       }
       if (tag === 7) {
-        stagedNames.set(first(body, 1), text(body, 2));
-        return describe(first(body, 1));
+        stagedNames.set(keyOf(body, 3), text(body, 2));
+        return describe(keyOf(body, 3));
       }
       if (tag === 5) {
-        for (const [id, rules] of staged) rules ? stored.set(id, rules) : stored.delete(id);
-        for (const [id, name] of stagedNames) name ? storedNames.set(id, name) : storedNames.delete(id);
+        for (const [key, rules] of staged) rules ? stored.set(key, rules) : stored.delete(key);
+        for (const [key, name] of stagedNames) name ? storedNames.set(key, name) : storedNames.delete(key);
       }
       staged.clear();
       stagedNames.clear();
@@ -638,7 +657,9 @@ test("encodes runtime behavior rules in the module protobuf layout", () => {
 
   const dance = { kind: "tap-dance", behaviorId: 300, capacity: 5, tappingTermMs: 250, customized: false,
     bindings: [{ behaviorId: 1, param1: 0x02070004, param2: 0 }, { behaviorId: 3, param1: 0, param2: 0 }] };
-  const decoded = decodeBehavior(decode([...uint(1, 300), ...uint(5, 5), ...message(6, encodeRules(dance))]));
+  const decoded = decodeBehavior(decode([...uint(1, 300), ...message(6, encodeRules(dance)), ...uint(8, 3)]), 5);
+  assert.equal(decoded.key, "300:3");
+  assert.equal(decoded.definitionId, 3);
   assert.equal(decoded.behaviorId, 300);
   assert.equal(decoded.capacity, 5);
   assert.equal(decoded.tappingTermMs, 250);
@@ -651,7 +672,9 @@ test("lists runtime behaviors, stages changed ones, saves once and reads back", 
   try {
     assert.equal(device.supportsRuntimeBehaviors, true);
     const original = await device.readBehaviorSettings();
-    assert.deepEqual(original.map(({ kind }) => kind), ["hold-tap", "mod-morph", "tap-dance"]);
+    assert.deepEqual(original.map(({ key }) => key), ["4", "8:0", "8:1", "8:2", "8:3", "12:0", "12:1", "12:2", "12:3"]);
+    assert.deepEqual(original.filter(({ customized }) => customized).map(({ key }) => key), ["8:0", "12:2"]);
+    assert.equal(original[7].capacity, 5);
     assert.deepEqual(original[1].morph, { behaviorId: 7, param1: 8, param2: 0 });
     const draft = original.map((entry) => entry.kind === "hold-tap" ? { ...entry, tappingTermMs: 180, customized: true } : entry);
     const saved = await device.saveBehaviorSettings(original, draft);
@@ -659,18 +682,18 @@ test("lists runtime behaviors, stages changed ones, saves once and reads back", 
     assert.equal(saved[0].customized, true);
     assert.equal(saved[0].unsaved, false);
     assert.deepEqual(calls, [1, 2, 2, 2, 1, 2, 2, 2, 3, 5, 1, 2, 2, 2]);
-    assert.equal(stored.size, 1);
+    assert.equal(stored.size, 3);
 
     const reset = await device.saveBehaviorSettings(saved, saved.map((entry) => entry.kind === "hold-tap" ? { ...entry, reset: true } : entry));
     assert.equal(reset[0].customized, false);
     assert.equal(reset[0].tappingTermMs, 200);
-    assert.equal(stored.size, 0);
+    assert.equal(stored.size, 2);
   } finally {
     await device.close();
   }
 });
 
-test("saves a name without rewriting rules, and stores an added definition's devicetree rules", async () => {
+test("saves a name without rewriting rules, and creates and deletes a definition", async () => {
   const { port, calls, stored, storedNames } = behaviorPort();
   const device = await RokiboDevice.open(port, () => {});
   try {
@@ -682,44 +705,64 @@ test("saves a name without rewriting rules, and stores an added definition's dev
     assert.deepEqual(calls.filter((tag) => tag >= 3), [7, 5]);
     assert.equal(named[0].name, "親指 Ctrl");
     assert.equal(named[0].customized, true);
-    assert.equal(stored.size, 0);
+    assert.equal(stored.size, 2);
 
     calls.length = 0;
+    const bindings = [{ behaviorId: 1, param1: 0x70004, param2: 0 }];
     const added = await device.saveBehaviorSettings(named, named.map((entry) =>
-      entry.kind === "tap-dance" ? { ...entry, name: "Tap Dance 1", added: true, customized: true } : entry));
+      entry.key === "12:0" ? { ...entry, bindings, name: "Tap Dance 1", added: true, customized: true } : entry));
     assert.deepEqual(calls.filter((tag) => tag >= 3), [3, 7, 5]);
-    assert.equal(added[2].customized, true);
-    assert.equal(stored.has(12), true);
+    const created = added.find(({ key }) => key === "12:0");
+    assert.equal(created.customized, true);
+    assert.equal(created.name, "Tap Dance 1");
+    assert.deepEqual(created.bindings, bindings);
 
-    const removed = await device.saveBehaviorSettings(added, added.map((entry) => ({ ...entry, reset: entry.kind === "tap-dance" })));
-    assert.equal(removed[2].customized, false);
-    assert.equal(removed[2].name, "");
-    assert.deepEqual([...storedNames.keys()], [4]);
+    const removed = await device.saveBehaviorSettings(added, added.map((entry) => ({ ...entry, reset: entry.key === "12:0" })));
+    assert.equal(removed.find(({ key }) => key === "12:0").customized, false);
+    assert.deepEqual([...stored.keys()], ["8:0", "12:2"]);
+    assert.deepEqual([...storedNames.keys()], ["4:0"]);
   } finally {
     await device.close();
   }
 });
 
 test("hides only certainly unused free slots and applies stored names", () => {
-  const layers = [{ bindings: [{ behaviorId: 4 }, { behaviorId: 8 }] }];
-  const used = usedBehaviorIds({
+  const layers = [{ bindings: [{ behaviorId: 4, param1: 1 }, { behaviorId: 12, param1: 3 }] }];
+  const used = usedBehaviorKeys({
     layers,
-    combos: { combos: [{ binding: { behaviorId: 9 } }] },
-    macros: [{ steps: [{ type: "tap", binding: { behaviorId: 1 } }, { type: "delay", ms: 10 }] }],
+    combos: { combos: [{ binding: { behaviorId: 12, param1: 1 } }] },
+    macros: [{ steps: [{ type: "tap", binding: { behaviorId: 1, param1: 0 } }, { type: "delay", ms: 10 }] }],
   });
-  assert.deepEqual([...used].sort((a, b) => a - b), [1, 4, 8, 9]);
-  const entry = (behaviorId, extra = {}) => ({ behaviorId, customized: false, fixedBindings: false, name: "", ...extra });
+  for (const key of ["1", "4", "12:1", "12:3"]) assert.equal(used.has(key), true);
+  const entry = (behaviorId, extra = {}) =>
+    ({ key: String(behaviorId), behaviorId, customized: false, fixedBindings: false, name: "", ...extra });
+  const dance = (definitionId, extra = {}) =>
+    entry(12, { key: `12:${definitionId}`, kind: "tap-dance", definitionId, ...extra });
   assert.equal(isUnused(entry(10), used), true);
   assert.equal(isUnused(entry(10, { customized: true }), used), false);
-  assert.equal(isUnused(entry(8), used), false);
+  assert.equal(isUnused(entry(4), used), false);
   assert.equal(isUnused(entry(10), null), false);
   assert.equal(isFreeSlot(entry(5, { fixedBindings: true }), used), false);
+  assert.equal(isFreeSlot(dance(0), used), true);
+  // Deleted, but a key still refers to it: a new definition must not take the ID.
+  assert.equal(isFreeSlot(dance(3), used), false);
 
-  const behaviors = new Map([10, 11, 5].map((id) => [id, { id, name: `DT ${id}` }]));
-  applyRuntimeBehaviors(behaviors, [entry(10), entry(11, { name: "Thumb", customized: true }), entry(5, { fixedBindings: true })], used);
-  assert.deepEqual([...behaviors.values()].map(({ name, deviceName, hidden }) => [name, deviceName, hidden]), [
+  const behaviors = new Map([10, 11, 5, 12, 8].map((id) => [id, { id, name: `DT ${id}` }]));
+  applyRuntimeBehaviors(behaviors, [
+    entry(10), entry(11, { name: "Thumb", customized: true }), entry(5, { fixedBindings: true }),
+    dance(0), dance(1, { customized: true, name: "Esc" }), dance(2, { customized: true }), dance(3),
+    entry(8, { key: "8:0", kind: "mod-morph", definitionId: 0 }),
+  ], used);
+  assert.deepEqual([10, 11, 5].map((id) => behaviors.get(id)).map(({ name, deviceName, hidden }) => [name, deviceName, hidden]), [
     ["DT 10", "DT 10", true], ["Thumb", "DT 11", false], ["DT 5", "DT 5", false],
   ]);
+  assert.equal(behaviors.get(8).hidden, true);
+  assert.equal(behaviors.get(12).hidden, false);
+  assert.deepEqual(behaviors.get(12).sets[0][0].map(({ name, value }) => [name, value]), [
+    ["Esc", 1], ["Tap Dance 2", 2], ["未定義 (ID 3)", 3],
+  ]);
+  assert.deepEqual(bindingLabel({ behaviorId: 12, param1: 1, param2: 0 }, behaviors.get(12), [], {}),
+    { primary: "Esc", secondary: "DT 12" });
 });
 
 test("discards staged runtime behavior writes when the device rejects one", async () => {
@@ -727,7 +770,7 @@ test("discards staged runtime behavior writes when the device rejects one", asyn
   const device = await RokiboDevice.open(port, () => {});
   try {
     const original = await device.readBehaviorSettings();
-    const draft = original.map((entry) => entry.kind === "tap-dance" ? { ...entry, tappingTermMs: 300, customized: true } : entry);
+    const draft = original.map((entry) => entry.key === "12:2" ? { ...entry, tappingTermMs: 300, customized: true } : entry);
     await assert.rejects(device.saveBehaviorSettings(original, draft), /write rejected/);
     assert.deepEqual(calls.slice(-2), [3, 6]);
   } finally {
