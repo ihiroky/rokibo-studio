@@ -40,7 +40,7 @@ const pages = {
   behaviors: ["キー動作", "Hold-Tap、Mod-Morph、Tap Dance の定義を編集します。"],
   combos: ["マクロとコンボ", "キー操作を順に実行するマクロと、複数のキーを同時に押したときの動作を設定します。"],
   display: ["ディスプレイ", "IPS 付きドングルの画面の表示を調整します。"],
-  connection: ["接続", "キーボードの入力先と Bluetooth のペアリングの管理と、設定の初期化を行います。"],
+  connection: ["その他", "キーボードの入力先と Bluetooth のペアリングの管理と、設定の初期化を行います。"],
 };
 
 let device;
