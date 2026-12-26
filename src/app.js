@@ -18,6 +18,7 @@ const connectionOptions = connectionPicker.querySelectorAll("[data-connect]");
 const reloadButton = element("reload");
 const saveButton = element("save");
 const resetButton = element("reset-settings");
+const resetProgress = element("reset-progress");
 const cpi = element("cpi");
 const cursor = element("cursor-scale");
 const scroll = element("scroll-scale");
@@ -346,13 +347,20 @@ reloadButton.addEventListener("click", () => working(async () => {
   }
 }));
 
+// The device cannot cancel a reset. Browsers without closedby would close the dialog on Escape.
+resetProgress.addEventListener("cancel", (event) => event.preventDefault());
+
 resetButton.addEventListener("click", async () => {
   if (busy || !device) return;
   if (!window.confirm("キーマップ、キー動作、マクロ、コンボ、トラックボール、ディスプレイの設定をすべて初期値に戻しますか？ 保存していない編集も破棄します。この操作は取り消せません。")) return;
   await working(async () => {
     const current = device;
+    const step = element("reset-progress-step");
+    step.textContent = "保存された設定を消去しています…";
+    resetProgress.showModal();
     try {
       await current.resetSettings();
+      step.textContent = "初期化後の設定を読み込んでいます…";
     } finally {
       // Even a failed reset may have changed some settings. Detach the views so that they drop their
       // data; render() attaches them again. The connection settings are not part of the reset.
@@ -374,6 +382,7 @@ resetButton.addEventListener("click", async () => {
     if (data.sensor.size) feedback("notice", mode === "demo" ? "デモの設定を初期化しました。" : "すべての設定を初期化しました。変更したレイヤー名は、キーボードを再起動すると初期値に戻ります。");
     else feedback("error", "設定を初期化しましたが、右側のセンサーから応答がありません。センサーの設定は残っている場合があります。右側を接続してから、もう一度初期化してください。");
   });
+  resetProgress.close();
   // The button is at the bottom of the page and the result at the top.
   element("page-title").focus();
 });
