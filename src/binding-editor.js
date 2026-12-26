@@ -16,7 +16,8 @@ export function bindingEditor(behaviorSelect, container, layers, options, curren
   const behaviors = [...options.behaviors.values()]
     .filter((behavior) => !behavior.hidden || behavior.id === current.behaviorId)
     .sort((a, b) => a.name.localeCompare(b.name));
-  const defaultId = current.behaviorId < 0
+  // 0 is a behavior that the firmware no longer has.
+  const defaultId = current.behaviorId <= 0
     ? behaviors.find((behavior) => behavior.name === "Key Press")?.id ?? behaviors[0]?.id
     : current.behaviorId;
   behaviorSelect.replaceChildren(...behaviors.map(({ id, name }) => new Option(name, id)));
@@ -66,7 +67,7 @@ export function bindingEditor(behaviorSelect, container, layers, options, curren
 function parameterField(parent, prefix, index, choices, value, layers, layout) {
   if (!choices.length || choices.every(({ kind }) => kind === "nil")) return () => 0;
   const id = `${prefix}-param-${index + 1}`;
-  const name = choices.length === 1 && choices[0].name ? choices[0].name : `引数 ${index + 1}`;
+  const name = choices.length === 1 && choices[0].kind !== "constant" && choices[0].name ? choices[0].name : `引数 ${index + 1}`;
   const group = document.createElement("div");
   group.className = "binding-field";
   parent.append(group);

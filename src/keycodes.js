@@ -141,6 +141,8 @@ export function bindingLabel(binding, behavior, layers, options) {
     if (choices.some(({ kind }) => kind === "hid")) return keycodeLabel(value, options);
     return choices.some(({ kind }) => kind !== "nil") ? value : undefined;
   }).filter((value) => value !== undefined);
+  // The definition's name says more than the behavior shared by all definitions.
+  if (behavior?.definitions) return { primary: String(values[0] ?? binding.param1), secondary: name };
   if (kind === "bluetooth") {
     // Put the profile number in the larger first line; the command name can wrap below it.
     const [command, ...profile] = values;

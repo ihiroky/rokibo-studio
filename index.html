@@ -185,7 +185,7 @@
         <button id="behavior-retry" class="secondary" type="button" hidden>読み直す</button>
         <div id="behavior-content" class="behavior-sections" hidden>
           <p id="behavior-definitions-unsupported" class="feedback">Hold-Tap、Mod-Morph、Tap Dance の編集には、<code>ihiroky__runtime_behaviors</code> を公開する Rokibo Rev.2 ファームウェアが必要です。</p>
-          <p id="behavior-visibility" class="hint">キーマップ、コンボ、マクロで使っていない初期設定のままのキー動作は表示しません。「追加」で空いている枠に新しい定義を作れます。</p>
+          <p id="behavior-visibility" class="hint">キーマップ、コンボ、マクロで使っていない初期設定のままのキー動作は表示しません。「追加」で新しい定義を作れます。</p>
           <section class="card" aria-labelledby="hold-tap-heading">
             <div class="keyboard-header">
               <h2 id="hold-tap-heading">Hold-Tap</h2>
@@ -231,10 +231,10 @@
         <div id="combo-content" hidden>
           <section id="macro-section" class="card" aria-labelledby="macro-heading">
             <div class="keyboard-header">
-              <h2 id="macro-heading">Macro</h2>
+              <h2 id="macro-heading">マクロ</h2>
               <button id="macro-add" class="secondary" type="button">マクロを追加</button>
             </div>
-            <p class="hint">登録したキー操作を順に実行します。キーマップでは「Runtime Macro」にマクロのスロット番号を指定して割り当てます。</p>
+            <p class="hint">登録したキー操作を順に実行します。キーマップでは「Runtime Macro」を選んでから、マクロを名前で指定します。</p>
             <p id="macro-count" class="hint" role="status"></p>
             <p id="macro-empty" class="field-state">マクロは登録されていません。</p>
             <ul id="macro-list" class="combo-list"></ul>
@@ -247,22 +247,22 @@
           </section>
           <section id="combo-section" class="card" aria-labelledby="combo-list-heading">
             <div class="keyboard-header">
-              <h2 id="combo-list-heading">コンボ一覧</h2>
+              <h2 id="combo-list-heading">コンボ</h2>
               <button id="combo-add" class="secondary" type="button">コンボを追加</button>
             </div>
             <p id="combo-count" class="hint" role="status"></p>
             <p id="combo-empty" class="field-state">コンボは登録されていません。</p>
             <ul id="combo-list" class="combo-list"></ul>
+            <details class="combo-global">
+              <summary>コンボの共通設定</summary>
+              <form id="combo-globals" class="combo-fields">
+                <label>判定時間（ms）<input name="timeout" type="number" min="1" max="65535" required></label>
+                <label>先行入力の抑制時間（ms）<input name="priorIdle" type="number" min="0" max="65535" required></label>
+                <label class="combo-toggle"><input name="slowRelease" type="checkbox"> 最後のキーを離すまで動作を維持</label>
+              </form>
+              <p class="hint">先行入力の抑制時間を 0 にすると、直前のキー入力による抑制を無効にします。</p>
+            </details>
           </section>
-          <details id="combo-global-section" class="card combo-global">
-            <summary>コンボの共通設定</summary>
-            <form id="combo-globals" class="combo-fields">
-              <label>判定時間（ms）<input name="timeout" type="number" min="1" max="65535" required></label>
-              <label>先行入力の抑制時間（ms）<input name="priorIdle" type="number" min="0" max="65535" required></label>
-              <label class="combo-toggle"><input name="slowRelease" type="checkbox"> 最後のキーを離すまで動作を維持</label>
-            </form>
-            <p class="hint">先行入力の抑制時間を 0 にすると、直前のキー入力による抑制を無効にします。</p>
-          </details>
           <div class="actions">
             <button id="combo-reload" class="secondary" type="button">読み直す</button>
             <button id="combo-discard" class="secondary" type="button">変更を破棄</button>

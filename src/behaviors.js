@@ -1,6 +1,8 @@
 import { bindingEditor } from "./binding-editor.js";
 import { flavors, maxNameBytes, nameBytes, sameBehavior, sameRules } from "./behavior-rpc.js";
-import { applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorIds } from "./behavior-catalog.js";
+import {
+  applyRuntimeBehaviors, definitionName, isDefinition, isFreeSlot, isUnused, usedBehaviorKeys,
+} from "./behavior-catalog.js";
 import { bindingLabel, modifierOptions } from "./keycodes.js";
 import { checkbox, displayOptions, element, labeled, nextId, numberInput } from "./fields.js";
 
@@ -67,13 +69,15 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
   let readName;
 
   const behaviorName = (id) => keymap?.behaviors.get(id)?.name ?? `Behavior ${id}`;
-  const deviceName = (id) => keymap?.behaviors.get(id)?.deviceName ?? behaviorName(id);
-  const entryName = (entry) => entry.name || deviceName(entry.behaviorId);
-  const usedIds = () => combos === null || macros === null ? null : usedBehaviorIds({
+  const defaultEntryName = (entry) => isDefinition(entry) ? definitionName({ ...entry, name: "" })
+    : keymap?.behaviors.get(entry.behaviorId)?.deviceName ?? behaviorName(entry.behaviorId);
+  const entryName = (entry) => entry.name || defaultEntryName(entry);
+  const usedKeys = () => combos === null || macros === null ? null : usedBehaviorKeys({
     layers: keymap.layers, combos, macros: macros?.macros,
   });
   // Unused regardless of stored rules: resetting such a definition hides it.
   const unreferenced = (entry, used) => !entry.fixedBindings && isUnused({ ...entry, customized: false }, used);
+  const removable = (entry, used) => isDefinition(entry) || unreferenced(entry, used);
   const visible = (original, draft, used) => draft.added || original.customized || !isUnused(original, used);
   const freeSlots = (kind, used) => originalBehaviors.filter((original) =>
     original.kind === kind && isFreeSlot(original, used) && !draftBehaviors.get(original.key).added);
@@ -100,7 +104,7 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
     reload.disabled = retry.disabled = busy();
     for (const button of page.querySelectorAll(".combo-list button")) button.disabled = busy();
     if (keymap) {
-      const used = usedIds();
+      const used = usedKeys();
       for (const button of page.querySelectorAll("[data-add]")) {
         button.disabled = busy() || !freeSlots(button.dataset.add, used).length;
       }
@@ -141,7 +145,7 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
   }
 
   function renderBehaviors() {
-    const used = usedIds();
+    const used = usedKeys();
     for (const kind of Object.keys(kindTitles)) {
       const list = page.querySelector(`[data-kind="${kind}"]`);
       list.replaceChildren();
@@ -152,10 +156,11 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
         const entry = draftBehaviors.get(original.key);
         const notes = [];
         if (entry.added) notes.push("追加");
-        else if (entry.reset) notes.push(unreferenced(original, used) ? "保存すると削除します" : "保存すると初期設定に戻ります");
-        else if (entry.customized) notes.push("初期設定から変更済み");
+        else if (entry.reset) notes.push(removable(original, used) ? "保存すると削除します" : "保存すると初期設定に戻ります");
+        else if (entry.customized && !isDefinition(entry)) notes.push("初期設定から変更済み");
         if (entry.reset || entry.added || !sameBehavior(original, entry)) notes.push("未保存");
-        const detail = `${entry.reset ? "初期設定" : summary(entry)}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
+        const detail = `${entry.reset ? (isDefinition(entry) ? "削除" : "初期設定")
+          : isDefinition(entry) && !entry.customized ? "未定義。割り当てたキーを押しても何もしません" : summary(entry)}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
         const row = entryButton(entryName(entry), detail, () => openBehavior(original.key));
         row.querySelector("button").dataset.key = original.key;
         list.append(row);
@@ -163,7 +168,7 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
       const free = freeSlots(kind, used).length;
       page.querySelector(`[data-free="${kind}"]`).textContent = used === null
         ? "使用状況を確認できないため、すべての定義を表示しています。"
-        : `追加できる空き枠: ${free} 件`;
+        : `あと ${free} 件追加できます。`;
       page.querySelector(`[data-empty="${kind}"]`).hidden = Boolean(list.children.length);
       list.closest("section").hidden = !all.length;
     }
@@ -317,7 +322,7 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
       renderRows([...read(), { behaviorId: none?.id ?? -1, param1: 0x70004, param2: 0 }]);
       list.lastElementChild?.querySelector("select")?.focus();
     });
-    renderRows(entry.bindings.length ? entry.bindings : [{ behaviorId: -1, param1: 0, param2: 0 }]);
+    renderRows(entry.bindings.length ? entry.bindings : [{ behaviorId: 0, param1: 0, param2: 0 }]);
     editorFields.append(
       labeled("判定時間（ms）", term, "最後にタップしてからこの時間が過ぎると、タップ回数に応じた動作を実行します。"),
       Object.assign(document.createElement("p"), { className: "hint", textContent: `最大 ${entry.capacity} 回まで設定できます。` }),
@@ -328,11 +333,11 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
 
   function nameField(entry) {
     const input = Object.assign(document.createElement("input"), {
-      id: nextId("behavior-name"), type: "text", value: entry.name ?? "", placeholder: deviceName(entry.behaviorId),
+      id: nextId("behavior-name"), type: "text", value: entry.name ?? "", placeholder: defaultEntryName(entry),
       autocomplete: "off",
     });
     editorFields.append(labeled("名前", input,
-      `キーマップとこの画面で表示する名前です。空欄にすると「${deviceName(entry.behaviorId)}」と表示します。UTF-8 で ${maxNameBytes} バイトまでです。`));
+      `キーマップとこの画面で表示する名前です。空欄にすると「${defaultEntryName(entry)}」と表示します。UTF-8 で ${maxNameBytes} バイトまでです。`));
     return () => input.value.trim();
   }
 
@@ -355,16 +360,16 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
     editorError.hidden = true;
     element("behavior-editor-title").textContent = adding ? `${kindTitles[entry.kind]} を追加` : entryName(entry);
     element("behavior-editor-summary").textContent = adding
-      ? `空いている枠「${deviceName(entry.behaviorId)}」に定義します。保存すると、キーマップやコンボで選べるようになります。`
+      ? "保存すると、キーマップやコンボで選べるようになります。"
       : entry.reset
-        ? "保存すると初期設定に戻ります。変更して適用すると、その内容を保存します。"
+        ? isDefinition(entry) ? "保存すると削除します。変更して適用すると、その内容を保存します。" : "保存すると初期設定に戻ります。変更して適用すると、その内容を保存します。"
         : "同じキー動作を割り当てたすべてのキーとコンボに反映します。押下中のキーには、押した時点の設定を使います。";
     const shown = entry.reset ? { ...original, customized: false, name: "" } : entry;
     readName = nameField(shown);
     readEditor = { "hold-tap": holdTapFields, "mod-morph": modMorphFields, "tap-dance": tapDanceFields }[entry.kind](shown);
     resetButton.hidden = adding || (!original.customized && !draft.customized && !draft.added);
     resetButton.textContent = draft.added ? "追加を取り消す"
-      : unreferenced(original, usedIds()) ? "削除" : "初期設定に戻す";
+      : removable(original, usedKeys()) ? "削除" : "初期設定に戻す";
     editor.showModal();
     editorFields.querySelector("input")?.focus();
   }
@@ -379,7 +384,7 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
       return;
     }
     const bindings = value.kind === "mod-morph" ? [value.normal, value.morph] : value.kind === "tap-dance" ? value.bindings : [];
-    if (bindings.some(({ behaviorId }) => behaviorId < 0 || Number.isNaN(behaviorId))) {
+    if (bindings.some(({ behaviorId }) => behaviorId <= 0 || Number.isNaN(behaviorId))) {
       editorError.textContent = "動作を選んでください。";
       editorError.hidden = false;
       return;
@@ -410,8 +415,8 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
   element("behavior-editor-cancel").addEventListener("click", () => editor.close());
   for (const button of page.querySelectorAll("[data-add]")) {
     button.addEventListener("click", () => {
-      const [slot] = freeSlots(button.dataset.add, usedIds());
-      if (slot) openBehavior(slot.key, defaultName(slot.kind));
+      const [slot] = freeSlots(button.dataset.add, usedKeys());
+      if (slot) openBehavior(slot.key, isDefinition(slot) ? defaultEntryName(slot) : defaultName(slot.kind));
     });
   }
 
@@ -428,7 +433,7 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
     void working(async () => {
       const behaviors = await current.saveBehaviorSettings(originalBehaviors, draft);
       if (device !== current) return;
-      applyRuntimeBehaviors(keymap.behaviors, behaviors, usedIds());
+      applyRuntimeBehaviors(keymap.behaviors, behaviors, usedKeys());
       setDrafts(behaviors);
       onBehaviorsSaved?.();
       feedback("notice", "キー動作を保存しました。");

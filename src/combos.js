@@ -96,7 +96,7 @@ export function comboView({ working, busy, feedback, onSaved }) {
 
   function render() {
     element("combo-content").hidden = !keymap;
-    element("combo-section").hidden = element("combo-global-section").hidden = !original;
+    element("combo-section").hidden = !original;
     list.replaceChildren();
     if (!keymap) return;
     macros.render();
@@ -117,7 +117,7 @@ export function comboView({ working, busy, feedback, onSaved }) {
       const scope = combo.layerMask ? ids.map(layerCaption).join("、") : "全レイヤー";
       const preview = keymap.layers.find(({ id }) => ids.includes(id)) ?? keymap.layers[0];
       const { primary, secondary } = describeBinding(combo.binding);
-      summary.textContent = `${captionForPositions(combo.positions, preview)} → ${primary}${secondary ? ` / ${secondary}` : ""} · ${scope}${combo.enabled ? "" : " · 無効"}`;
+      summary.textContent = !combo.positions.length ? "割り当てた動作がファームウェアにないため、内容を読み取れません。編集して設定し直すか、削除してください。" : `${captionForPositions(combo.positions, preview)} → ${primary}${secondary ? ` / ${secondary}` : ""} · ${scope}${combo.enabled ? "" : " · 無効"}`;
       edit.append(title, summary);
       edit.addEventListener("click", () => openEditor(combo));
       row.append(edit);
@@ -301,10 +301,17 @@ export function comboView({ working, busy, feedback, onSaved }) {
       const savedMacros = saveMacros ? await current.saveMacros(macros.original(), macroDraft) : macros.original();
       if (device !== current) return;
       setDraft(original, savedMacros);
+      // Combos pick macros by name, so refresh the choices.
+      if (saveMacros) {
+        const editor = await current.keymapEditor().catch(() => keymap);
+        if (device !== current) return;
+        keymap = editor;
+        render();
+      }
       onSaved?.();
       const moved = savedMacros?.moved ?? [];
       feedback("notice", moved.length
-        ? `マクロとコンボを保存しました。${moved.map(({ name, from, to }) => `「${name}」のスロットが ${from} から ${to} に変わりました。`).join("")}キーマップの Runtime Macro の割り当てを確認してください。`
+        ? `マクロとコンボを保存しました。${moved.map(({ name, from, to }) => `「${name}」のスロットが ${from} から ${to} に変わりました。`).join("")}このマクロを割り当てたキーとコンボは、選び直してください。`
         : "マクロとコンボを保存しました。");
     });
   });

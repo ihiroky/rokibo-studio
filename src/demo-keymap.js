@@ -1,3 +1,5 @@
+import { blankDefinition } from "./behavior-rpc.js";
+
 const hid = (name) => [{ kind: "hid", name }];
 const layer = (name) => [{ kind: "layer", name }];
 
@@ -14,30 +16,16 @@ export function demoKeymap() {
       { kind: "constant", name: "中クリック", value: 4 }, { kind: "constant", name: "戻る (MB4)", value: 8 },
       { kind: "constant", name: "進む (MB5)", value: 16 },
     ], []]]],
-    [10, "Custom Hold-Tap 1", [[hid("長押し"), hid("タップ")]]],
-    [11, "Custom Mod-Morph 1", []],
-    [12, "Custom Tap Dance 1", []],
-    [14, "Custom Hold-Tap 2", [[hid("長押し"), hid("タップ")]]],
-    [15, "Custom Hold-Tap 3", [[hid("長押し"), hid("タップ")]]],
-    [16, "Custom Hold-Tap 4", [[hid("長押し"), hid("タップ")]]],
-    [17, "Custom Mod-Morph 2", []],
-    [18, "Custom Mod-Morph 3", []],
-    [19, "Custom Mod-Morph 4", []],
-    [20, "Custom Tap Dance 2", []],
-    [21, "Custom Tap Dance 3", []],
-    [22, "Custom Tap Dance 4", []],
-    [23, "Custom Hold-Tap 5", [[hid("長押し"), hid("タップ")]]],
-    [24, "Custom Hold-Tap 6", [[hid("長押し"), hid("タップ")]]],
-    [25, "Custom Hold-Tap 7", [[hid("長押し"), hid("タップ")]]],
-    [26, "Custom Hold-Tap 8", [[hid("長押し"), hid("タップ")]]],
-    [27, "Custom Mod-Morph 5", []],
-    [28, "Custom Mod-Morph 6", []],
-    [29, "Custom Mod-Morph 7", []],
-    [30, "Custom Mod-Morph 8", []],
-    [31, "Custom Tap Dance 5", []],
-    [32, "Custom Tap Dance 6", []],
-    [33, "Custom Tap Dance 7", []],
-    [34, "Custom Tap Dance 8", []],
+    [10, "Runtime Hold-Tap 1", [[hid("長押し"), hid("タップ")]]],
+    [14, "Runtime Hold-Tap 2", [[hid("長押し"), hid("タップ")]]],
+    [15, "Runtime Hold-Tap 3", [[hid("長押し"), hid("タップ")]]],
+    [16, "Runtime Hold-Tap 4", [[hid("長押し"), hid("タップ")]]],
+    [23, "Runtime Hold-Tap 5", [[hid("長押し"), hid("タップ")]]],
+    [24, "Runtime Hold-Tap 6", [[hid("長押し"), hid("タップ")]]],
+    [25, "Runtime Hold-Tap 7", [[hid("長押し"), hid("タップ")]]],
+    [26, "Runtime Hold-Tap 8", [[hid("長押し"), hid("タップ")]]],
+    [11, "Runtime Mod-Morph", []],
+    [12, "Runtime Tap Dance", []],
     [13, "Runtime Macro", [[[{ kind: "range", name: "Macro", min: 0, max: 7 }], []]]],
   ];
   const behaviors = new Map(definitions.map(([id, name, sets]) => [id, { id, name, sets }]));
@@ -76,16 +64,13 @@ export function demoKeymap() {
 }
 
 export function demoBehaviorSettings() {
-  const binding = (behaviorId, param1 = 0, param2 = 0) => ({ behaviorId, param1, param2 });
+  const definitions = (kind, behaviorId, capacity) =>
+    Array.from({ length: 16 }, (_, id) => blankDefinition({ kind, behaviorId, capacity }, id));
   const holdTap = (behaviorId, holdBehaviorId, fixedBindings) => ({
     key: String(behaviorId), kind: "hold-tap", behaviorId, customized: false, fixedBindings, unsaved: false, name: "",
     flavor: 0, tappingTermMs: 200, quickTapMs: fixedBindings ? 200 : -1, requirePriorIdleMs: -1,
     holdWhileUndecided: false, holdWhileUndecidedLinger: false, retroTap: false, holdTriggerOnRelease: false,
     holdBehaviorId, tapBehaviorId: 1,
-  });
-  const modMorph = (behaviorId, normal, morph, mods) => ({
-    key: String(behaviorId), kind: "mod-morph", behaviorId, customized: false, fixedBindings: false, unsaved: false, name: "",
-    normal, morph, mods, keepMods: 0,
   });
   return [
     holdTap(10, 1, false),
@@ -98,10 +83,7 @@ export function demoBehaviorSettings() {
     holdTap(26, 1, false),
     holdTap(5, 6, true),
     holdTap(4, 1, true),
-    ...[11, 17, 18, 19, 27, 28, 29, 30].map((id) => modMorph(id, binding(3), binding(3), 0)),
-    ...[12, 20, 21, 22, 31, 32, 33, 34].map((behaviorId) => ({
-      key: String(behaviorId), kind: "tap-dance", behaviorId, customized: false, fixedBindings: false, name: "",
-      unsaved: false, capacity: 5, tappingTermMs: 200, bindings: Array.from({ length: 5 }, () => binding(3)),
-    })),
+    ...definitions("mod-morph", 11),
+    ...definitions("tap-dance", 12, 5),
   ];
 }

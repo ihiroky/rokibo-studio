@@ -180,8 +180,8 @@ export function macroView({ keymap, busy, onChange }) {
     macroForm.elements.macroName.value = macro.name;
     const previous = originalMacros.macros.find(({ slot }) => slot === macro.id);
     element("macro-slot").textContent = previous
-      ? `キーマップでは「Runtime Macro」のスロット ${previous.slot} として割り当てます。名前を変えるとスロット番号が変わる場合があります。`
-      : "保存すると空いているスロットを割り当てます。保存後に一覧でスロット番号を確認し、キーマップで「Runtime Macro」に指定してください。";
+      ? `スロット ${previous.slot} に保存されています。名前を変えるとスロットが変わり、割り当てたキーやコンボで選び直しが必要になる場合があります。`
+      : "保存すると、キーマップとコンボの「Runtime Macro」で選べるようになります。";
     macroError.hidden = true;
     renderSteps();
     macroEditor.showModal();

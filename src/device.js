@@ -3,7 +3,7 @@ import { StudioSerial } from "./serial.js";
 import { readCombos, saveCombos } from "./combo-rpc.js";
 import { readBehaviors, saveBehaviors, subsystem as runtimeBehaviors } from "./behavior-rpc.js";
 import { readMacros, saveMacros } from "./macro-rpc.js";
-import { applyRuntimeBehaviors, usedBehaviorIds } from "./behavior-catalog.js";
+import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
 
 // Tags from the ZMK Studio, cormoran custom settings and runtime input processor
 // protobuf schemas pinned by the firmware manifest.
@@ -301,22 +301,16 @@ export class RokiboDevice {
 
   // Stored names replace devicetree names; unused free slots are marked hidden.
   async #applyRuntimeBehaviors(behaviors, layers) {
-    if (!this.supportsRuntimeBehaviors) return;
-    let runtime;
-    try {
-      runtime = await this.readBehaviorSettings();
-    } catch {
-      return;
-    }
-    let used = null;
-    try {
-      const combos = this.supportsCombos ? await this.readCombos() : undefined;
-      const macros = this.supportsMacros ? (await this.readMacros()).macros : undefined;
-      used = usedBehaviorIds({ layers, combos, macros });
-    } catch {
-      // Without every reference, nothing counts as unused.
-    }
-    applyRuntimeBehaviors(behaviors, runtime, used);
+    if (!this.supportsRuntimeBehaviors && !this.supportsMacros) return;
+    const optional = (supported, read) => supported ? read().catch(() => null) : undefined;
+    const runtime = await optional(this.supportsRuntimeBehaviors, () => this.readBehaviorSettings());
+    const combos = await optional(this.supportsCombos, () => this.readCombos());
+    const macros = await optional(this.supportsMacros, () => this.readMacros());
+    // Without every reference, nothing counts as unused.
+    const used = combos === null || macros === null ? null
+      : usedBehaviorKeys({ layers, combos, macros: macros?.macros });
+    if (runtime) applyRuntimeBehaviors(behaviors, runtime, used);
+    if (macros) applyMacros(behaviors, macros, used);
   }
 
   async saveKeymap(changes, renames = []) {
