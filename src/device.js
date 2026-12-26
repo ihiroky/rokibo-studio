@@ -14,8 +14,22 @@ const bluetooth = "cormoran_ble";
 const runtimeCombo = "cormoran__runtime_combo";
 const runtimeMacro = "cormoran__runtime_macro";
 const trackball = "rokibo__trackball";
+const display = "rokibo__display";
+const customSettings = "cormoran_custom_settings";
+const sensor = "cormoran__pmw3610";
 const allSources = 0xffffffff;
 const processorNames = ["mouse", "scroll"];
+// Setting keys without the "@<sensor id>" suffix.
+export const sensorFields = [
+  "cpi", "report_interval_min_ms",
+  "run_downshift_ms", "rest1_downshift_ms", "rest2_downshift_ms",
+  "rest1_sample_ms", "rest2_sample_ms", "rest3_sample_ms",
+];
+const displayFields = ["auto_off_seconds", "logo_ms", "battery_good", "battery_low", "layout_us"];
+// A relayed list arrives item by item. After this pause, the rest is considered lost.
+const listPause = 1000;
+
+class NoSettingsError extends Error {}
 
 export class RokiboDevice {
   #serial;
@@ -72,6 +86,26 @@ export class RokiboDevice {
 
   get supportsConnectionSettings() {
     return this.#subsystems.has(bluetooth);
+  }
+
+  get supportsDisplaySettings() {
+    return this.#subsystems.has(display);
+  }
+
+  async readDisplaySettings() {
+    const namespace = this.#subsystems.get(display);
+    const values = {};
+    for (const key of displayFields) {
+      const reference = [...uint(1, namespace), ...string(2, key)];
+      const response = await this.#call(customSettings, 2, 3, message(1, reference));
+      values[key] = parseSetting(nested(response, 1)).value;
+    }
+    return values;
+  }
+
+  async saveDisplaySettings(changes) {
+    const namespace = this.#subsystems.get(display);
+    for (const [key, value] of changes) await this.#writeSetting({ namespace, key, source: 0 }, value);
   }
 
   get supportsCombos() {
@@ -151,7 +185,8 @@ export class RokiboDevice {
     return this.#changeConnectionSettings(4, uint(1, index));
   }
 
-  async #collect(name, readNotification, request) {
+  // `partial` returns what has arrived so far, for replies that may lose some of their items.
+  async #collect(name, readNotification, request, partial = () => undefined) {
     const index = this.#subsystems.get(name);
     let timer;
     let listener;
@@ -160,9 +195,18 @@ export class RokiboDevice {
         if (source !== index) return;
         const result = readNotification(payload);
         if (result !== undefined) resolve(result);
+        else if (partial() !== undefined) wait(listPause);
+      };
+      const wait = (time) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const result = partial();
+          if (result !== undefined) resolve(result);
+          else reject(new NoSettingsError("機器から設定を取得できませんでした。"));
+        }, time);
       };
       this.#listeners.add(listener);
-      timer = setTimeout(() => reject(new Error("機器から設定を取得できませんでした。")), this.#serial.requestTimeout + 500);
+      wait(this.#serial.requestTimeout + 500);
     });
     try {
       const [result] = await Promise.all([notifications, request()]);
@@ -315,21 +359,34 @@ export class RokiboDevice {
     }, () => this.#call("cormoran_rip", 1, 2));
   }
 
-  async #cpiSetting() {
-    const index = this.#subsystems.get("cormoran__pmw3610");
-    const scope = [...uint(1, index), ...string(3, "cpi"), ...uint(4, allSources)];
-    return this.#collect("cormoran_custom_settings", (payload) => {
+  async #listSensorSettings(fields, prefix) {
+    const namespace = this.#subsystems.get(sensor);
+    const scope = [...uint(1, namespace), ...(prefix ? string(3, prefix) : []), ...uint(4, allSources)];
+    const found = new Map();
+    return this.#collect(customSettings, (payload) => {
       const notification = nested(payload, 1);
       if (first(notification, 1, 0) !== 0) return;
       const setting = nested(notification, 2);
-      const key = text(setting, 2);
-      if (first(setting, 1, 0) === index && (key === "cpi" || key.startsWith("cpi@"))) {
-        return parseSetting(setting);
-      }
-    }, () => this.#call("cormoran_custom_settings", 1, 2, message(1, scope)));
+      const field = text(setting, 2).split("@")[0];
+      if (first(setting, 1, 0) !== namespace || !fields.includes(field)) return;
+      found.set(field, parseSetting(setting));
+      if (found.size === fields.length) return found;
+    }, () => this.#call(customSettings, 1, 2, message(1, scope)), () => found.size ? found : undefined);
   }
 
-  // zmk-module-rokibo-trackball: GetInfo (1) and SetConfig (2) answer with Info (2); Save is 3.
+  // On a dongle these come from the right half over BLE, which may drop part of a long list.
+  async #sensorSettings() {
+    const found = await this.#listSensorSettings(sensorFields);
+    for (const field of sensorFields) {
+      if (found.has(field)) continue;
+      const retried = await this.#listSensorSettings([field], `${field}@`).catch(() => null);
+      if (!retried) break;
+      found.set(field, retried.get(field));
+    }
+    return found;
+  }
+
+  // zmk-module-runtime-input-processor: GetInfo (1) and SetConfig (2) answer with Info (2); Save is 3.
   async #scrollLayerSetting() {
     if (!this.#subsystems.has(trackball)) return null;
     const info = await this.#call(trackball, 1, 2);
@@ -361,15 +418,24 @@ export class RokiboDevice {
       return null;
     });
     // With a dongle the sensor may be asleep or disconnected. Keep other fields usable.
-    const cpi = await this.#cpiSetting().catch(() => null);
-    return { layers, processors, scrollLayers, scrollLayerError, cpi };
+    const sensor = await this.#sensorSettings().catch(() => new Map());
+    return { layers, processors, scrollLayers, scrollLayerError, sensor };
   }
 
   async #writeSetting(setting, value) {
     const reference = [...uint(1, setting.namespace), ...string(2, setting.key), ...uint(3, setting.source)];
-    await this.#call("cormoran_custom_settings", 3, 2, [
-      ...message(1, reference), ...message(2, uint(2, value)), ...uint(3, 1),
+    const encoded = typeof value === "boolean" ? uint(3, value ? 1 : 0) : uint(2, value);
+    await this.#call(customSettings, 3, 2, [
+      ...message(1, reference), ...message(2, encoded), ...uint(3, 1),
     ]);
+  }
+
+  // A dongle acknowledges the write before the right half has received it, so read the value back.
+  // This also keeps several writes from overflowing the right half's request queue.
+  async #writeSensorSetting(field, setting, value) {
+    await this.#writeSetting(setting, value);
+    const actual = await this.#listSensorSettings([field], `${field}@`);
+    if (actual.get(field).value !== value) throw new Error("機器が値を受け付けませんでした。");
   }
 
   async #writeScaling(processor, value) {
@@ -399,18 +465,27 @@ export class RokiboDevice {
   async save(snapshot, changes) {
     const results = new Map();
     const operations = [
-      ["cpi", (value) => this.#writeSetting(snapshot.cpi, value)],
+      ...sensorFields.map((field) => [
+        field, (value) => this.#writeSensorSetting(field, snapshot.sensor.get(field), value),
+      ]),
       ["mouse", (value) => this.#writeScaling(snapshot.processors.get("mouse"), value)],
       ["scrollLayers", (value) => this.#writeScrollLayers(snapshot.scrollLayers, value)],
       ["scroll", (value) => this.#writeScaling(snapshot.processors.get("scroll"), value)],
     ];
+    let sensorLost;
     for (const [field, write] of operations) {
       if (!changes.has(field)) continue;
+      if (sensorLost && sensorFields.includes(field)) {
+        results.set(field, sensorLost);
+        continue;
+      }
       try {
         await write(changes.get(field));
         results.set(field, null);
       } catch (error) {
         results.set(field, error.message);
+        // Do not wait for a timeout on every remaining field.
+        if (error instanceof NoSettingsError) sensorLost = error.message;
       }
     }
     return results;
@@ -435,7 +510,8 @@ function parseParameter(entry) {
 }
 
 function parseSetting(setting) {
-  const value = first(nested(setting, 9), 2);
+  const encoded = nested(setting, 9);
+  const value = encoded.has(3) ? first(encoded, 3) === 1 : first(encoded, 2);
   if (value === undefined) throw new Error("設定値を読み取れませんでした。");
   return {
     namespace: first(setting, 1, 0),

@@ -25,6 +25,7 @@
           <a href="#behaviors">キー操作</a>
           <a href="#combos">マクロとコンボ</a>
           <a href="#trackball">トラックボール</a>
+          <a href="#display">ディスプレイ</a>
           <a href="#connection">接続</a>
         </nav>
         <div class="header-connection">
@@ -88,6 +89,24 @@
                 <option value="">USB 接続後に取得</option>
               </select>
               <p class="field-state" id="cpi-state" hidden></p>
+              <div class="behavior-field">
+                <label for="report-interval">最小報告間隔（ms）</label>
+                <input id="report-interval" name="report_interval_min_ms" type="number" min="0" max="1000" step="1" placeholder="—" required disabled aria-describedby="report-interval-hint">
+                <p class="hint" id="report-interval-hint">移動量を送る間隔の下限。大きくすると送信回数が減り、カーソルの動きは粗くなります。</p>
+              </div>
+              <details class="combo-global">
+                <summary>休止の詳細設定</summary>
+                <p class="hint">ボールが止まると、センサーは休止1、休止2、休止3の順に移ります。早く休止し、読み取り間隔を長くするほど消費電力は減りますが、動かし始めの反応は遅くなります。</p>
+                <div class="combo-fields">
+                  <label>休止1に移るまで（ms）<input name="run_downshift_ms" type="number" min="32" max="8160" step="1" placeholder="—" required disabled></label>
+                  <label>休止1から休止2に移るまで（ms）<input name="rest1_downshift_ms" type="number" min="640" max="163200" step="1" placeholder="—" required disabled></label>
+                  <label>休止2から休止3に移るまで（ms）<input name="rest2_downshift_ms" type="number" min="12800" max="3264000" step="1" placeholder="—" required disabled></label>
+                  <label>休止1の読み取り間隔（ms）<input name="rest1_sample_ms" type="number" min="10" max="2550" step="1" placeholder="—" required disabled></label>
+                  <label>休止2の読み取り間隔（ms）<input name="rest2_sample_ms" type="number" min="10" max="2550" step="1" placeholder="—" required disabled></label>
+                  <label>休止3の読み取り間隔（ms）<input name="rest3_sample_ms" type="number" min="10" max="2550" step="1" placeholder="—" required disabled></label>
+                </div>
+                <p class="field-state" id="rest-state" role="status" hidden></p>
+              </details>
             </section>
 
             <section class="card cursor-card" aria-labelledby="cursor-heading">
@@ -250,6 +269,51 @@
             <button id="combo-save" class="primary" type="button">保存</button>
           </div>
         </div>
+      </section>
+
+      <section id="display" aria-labelledby="page-title" hidden>
+        <p id="display-status" class="feedback" role="status">接続すると、ディスプレイの設定を表示します。</p>
+        <form id="display-settings" hidden>
+          <fieldset id="display-controls" class="settings-grid" disabled>
+            <section class="card" aria-labelledby="display-power-heading">
+              <h2 id="display-power-heading">点灯</h2>
+              <div class="behavior-field">
+                <label for="display-auto-off">自動消灯までの時間（秒）</label>
+                <input id="display-auto-off" name="auto_off_seconds" type="number" min="0" max="86400" step="1" required aria-describedby="display-auto-off-hint">
+                <p class="hint" id="display-auto-off-hint">0 にすると自動で消灯しません。同じ画面を長時間表示すると、画面焼けのおそれがあります。</p>
+              </div>
+              <div class="behavior-field">
+                <label for="display-logo">起動ロゴの表示時間（ms）</label>
+                <input id="display-logo" name="logo_ms" type="number" min="0" max="60000" step="1" required aria-describedby="display-logo-hint">
+                <p class="hint" id="display-logo-hint">0 にするとロゴを省略します。次の起動から反映されます。</p>
+              </div>
+            </section>
+            <section class="card" aria-labelledby="display-status-heading">
+              <h2 id="display-status-heading">表示</h2>
+              <div class="behavior-field">
+                <label for="display-layout">キー表示の配列</label>
+                <select id="display-layout" name="layout_us" aria-describedby="display-layout-hint">
+                  <option value="jis">日本語 (JIS)</option>
+                  <option value="us">英語 (US)</option>
+                </select>
+                <p class="hint" id="display-layout-hint">画面に出す文字だけが変わります。ドングルの KEY1 の長押しでも切り替えられます。</p>
+              </div>
+              <div class="behavior-field">
+                <label for="display-battery-good">電池残量を緑で表示する下限（%）</label>
+                <input id="display-battery-good" name="battery_good" type="number" min="1" max="100" step="1" required>
+              </div>
+              <div class="behavior-field">
+                <label for="display-battery-low">電池残量を黄で表示する下限（%）</label>
+                <input id="display-battery-low" name="battery_low" type="number" min="1" max="100" step="1" required aria-describedby="display-battery-hint">
+                <p class="hint" id="display-battery-hint">これより低いと赤で表示します。</p>
+              </div>
+            </section>
+          </fieldset>
+          <div class="actions">
+            <button id="display-reload" class="secondary" type="button">読み直す</button>
+            <button id="display-save" class="primary" type="submit" disabled>保存</button>
+          </div>
+        </form>
       </section>
 
       <section id="connection" aria-labelledby="page-title" hidden>

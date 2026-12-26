@@ -1,4 +1,4 @@
-import { RokiboDevice } from "./device.js";
+import { RokiboDevice, sensorFields } from "./device.js";
 import { demoBehaviorSettings, demoKeymap } from "./demo-keymap.js";
 import { sameBehavior, sameRules } from "./behavior-rpc.js";
 import { applyRuntimeBehaviors, usedBehaviorIds } from "./behavior-catalog.js";
@@ -6,6 +6,7 @@ import { keymapView } from "./keymap.js";
 import { comboView } from "./combos.js";
 import { behaviorView } from "./behaviors.js";
 import { connectionView } from "./connection.js";
+import { displayView } from "./display.js";
 import { StudioBluetoothPort } from "./bluetooth.js";
 
 const element = (id) => document.getElementById(id);
@@ -19,6 +20,7 @@ const saveButton = element("save");
 const cpi = element("cpi");
 const cursor = element("cursor-scale");
 const scroll = element("scroll-scale");
+const sensorInputs = new Map(sensorFields.map((field) => [field, field === "cpi" ? cpi : form.elements[field]]));
 const layerOptions = element("layer-options");
 const transports = {
   usb: { label: "USB", select: () => navigator.serial?.requestPort() },
@@ -26,12 +28,17 @@ const transports = {
 };
 const labels = {
   cpi: "CPI", mouse: "カーソル感度", scrollLayers: "スクロールするレイヤー", scroll: "スクロール倍率",
+  report_interval_min_ms: "最小報告間隔",
+  run_downshift_ms: "休止1に移るまで", rest1_downshift_ms: "休止1から休止2に移るまで",
+  rest2_downshift_ms: "休止2から休止3に移るまで",
+  rest1_sample_ms: "休止1の読み取り間隔", rest2_sample_ms: "休止2の読み取り間隔", rest3_sample_ms: "休止3の読み取り間隔",
 };
 const pages = {
   trackball: ["トラックボール", "カーソル移動とスクロールの設定を調整します。"],
   keymap: ["キーマップ", "レイヤーを選び、キーをクリックして割り当てを編集します。"],
   behaviors: ["キー動作", "Hold-Tap、Mod-Morph、Tap Dance の定義を編集します。"],
   combos: ["マクロとコンボ", "キー操作を順に実行するマクロと、複数のキーを同時に押したときの動作を設定します。"],
+  display: ["ディスプレイ", "IPS 付きドングルの画面の表示を調整します。"],
   connection: ["接続", "キーボードの入力先と Bluetooth のペアリングを管理します。"],
 };
 
@@ -59,6 +66,7 @@ const behaviors = behaviorView({
   },
 });
 const connection = connectionView({ working, busy: () => busy, feedback });
+const display = displayView({ working, busy: () => busy, feedback });
 
 function navigate(focus = false) {
   const hash = location.hash.slice(1);
@@ -77,6 +85,7 @@ function navigate(focus = false) {
   combos.update();
   behaviors.update();
   connection.loadIfNeeded();
+  display.loadIfNeeded();
 }
 
 function feedback(id, message) {
@@ -98,11 +107,17 @@ function cpiOptions(current) {
 
 function render(data) {
   snapshot = data;
-  cpiOptions(data?.cpi?.value);
-  if (data && !data.cpi) cpi.replaceChildren(new Option("取得できません", ""));
+  cpiOptions(data?.sensor.get("cpi")?.value);
+  for (const [field, input] of sensorInputs) {
+    if (input !== cpi) input.value = data?.sensor.get(field)?.value ?? "";
+  }
+  if (data && !data.sensor.has("cpi")) cpi.replaceChildren(new Option("取得できません", ""));
   const cpiState = element("cpi-state");
-  cpiState.hidden = !data || !!data.cpi;
-  cpiState.textContent = "右側のセンサーの接続を確認し、読み直してください。";
+  const missing = sensorFields.filter((field) => !data?.sensor.has(field));
+  cpiState.hidden = !data || !missing.length;
+  cpiState.textContent = missing.length === sensorFields.length
+    ? "右側のセンサーの接続を確認し、読み直してください。"
+    : `一部の設定を取得できませんでした（${missing.map((field) => labels[field]).join("、")}）。読み直してください。`;
   cursor.value = data ? displayedScale(data, "mouse") : "";
   scroll.value = data ? displayedScale(data, "scroll") : "";
   renderLayerOptions();
@@ -152,7 +167,11 @@ function displayedScale(data, name) {
 function currentChanges() {
   const changes = new Map();
   if (!snapshot) return changes;
-  if (snapshot.cpi && Number(cpi.value) !== snapshot.cpi.value) changes.set("cpi", Number(cpi.value));
+  for (const [field, { value }] of snapshot.sensor) {
+    const input = sensorInputs.get(field);
+    // An empty field counts as a change so that saving reports it as missing.
+    if (input.value === "" || Number(input.value) !== value) changes.set(field, Number(input.value));
+  }
   for (const [name, input] of [["mouse", cursor], ["scroll", scroll]]) {
     if (input.value !== "" && Number(input.value) !== Number(displayedScale(snapshot, name))) {
       changes.set(name, Number(input.value));
@@ -171,7 +190,8 @@ function currentChanges() {
 
 function updateControls() {
   const enabled = !!snapshot && !busy;
-  cpi.disabled = !enabled || !snapshot?.cpi;
+  for (const [field, input] of sensorInputs) input.disabled = !enabled || !snapshot.sensor.has(field);
+  updateRestState();
   cursor.disabled = !enabled;
   scroll.disabled = !enabled;
   for (const input of layerOptions.querySelectorAll("input")) input.disabled = !enabled;
@@ -187,12 +207,33 @@ function updateControls() {
   if (element("device-status").textContent !== status) element("device-status").textContent = status;
   element("status-dot").dataset.state = connectionProgress ? "idle" : transport ? "connected" : mode || "idle";
   connection.update(device);
+  display.update(device);
   keymap.setDevice(device);
   keymap.update();
   combos.setDevice(device);
   combos.update();
   behaviors.setDevice(device);
   behaviors.update();
+}
+
+// The sensor limits the time before the next rest stage to 1-255 steps, whose length follows the
+// current stage's sample time in units of 10 ms.
+function updateRestState() {
+  const messages = [];
+  for (const [stage, factor] of [[1, 16], [2, 128]]) {
+    const downshift = sensorInputs.get(`rest${stage}_downshift_ms`);
+    const sample = sensorInputs.get(`rest${stage}_sample_ms`);
+    if (!downshift.value || !sample.value || !downshift.validity.valid || !sample.validity.valid) continue;
+    const step = factor * Number(sample.value);
+    const actual = Math.min(Math.max(Number(downshift.value), step), step * 255);
+    if (actual !== Number(downshift.value)) {
+      messages.push(`休止${stage}の読み取り間隔に合わせて、休止${stage}から休止${stage + 1}に移るまでの時間は ${actual} ms になります。`);
+    }
+  }
+  const state = element("rest-state");
+  const text = messages.join("\n");
+  if (state.textContent !== text) state.textContent = text;
+  state.hidden = !text;
 }
 
 async function working(action) {
@@ -208,6 +249,7 @@ async function working(action) {
     busy = false;
     updateControls();
     connection.loadIfNeeded();
+    display.loadIfNeeded();
   }
 }
 
@@ -303,6 +345,11 @@ reloadButton.addEventListener("click", () => working(async () => {
 }));
 
 form.addEventListener("input", updateControls);
+// The browser cannot focus an invalid field inside a closed section.
+form.addEventListener("invalid", (event) => {
+  const section = event.target.closest("details");
+  if (section) section.open = true;
+}, true);
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   if (busy || !device || !form.reportValidity()) return;
@@ -323,12 +370,14 @@ form.addEventListener("submit", (event) => {
     render(data);
     const failures = [];
     for (const [field, error] of results) {
-      const actual = field === "cpi" || field === "scrollLayers" ? data[field]?.value : Number(displayedScale(data, field));
+      const actual = sensorInputs.has(field) ? data.sensor.get(field)?.value
+        : field === "scrollLayers" ? data.scrollLayers?.value : Number(displayedScale(data, field));
       if (error || actual !== changes.get(field)) {
         failures.push(`${labels[field]}: ${error || "保存した値を確認できませんでした。"}`);
         restoreDraft(field, changes.get(field));
       }
     }
+    updateRestState();
     if (failures.length) feedback("error", failures.join("\n"));
     else feedback("notice", mode === "demo" ? "デモの設定に反映しました。" : "設定を保存しました。");
   });
@@ -338,7 +387,8 @@ function restoreDraft(field, value) {
   if (field === "scrollLayers") {
     for (const item of layerOptions.querySelectorAll("input")) item.checked = (value & (1 << Number(item.value))) !== 0;
   } else {
-    const input = { cpi, mouse: cursor, scroll }[field];
+    const input = sensorInputs.get(field) ?? { mouse: cursor, scroll }[field];
+    if (sensorInputs.has(field) && !snapshot.sensor.has(field)) return;
     if (input.options && ![...input.options].some((option) => Number(option.value) === value)) return;
     input.value = value;
   }
@@ -352,7 +402,11 @@ function demoDevice() {
     combos: [],
   };
   const values = {
-    cpi: { value: 600 },
+    sensor: new Map(Object.entries({
+      cpi: 600, report_interval_min_ms: 8,
+      run_downshift_ms: 128, rest1_downshift_ms: 5000, rest2_downshift_ms: 17000,
+      rest1_sample_ms: 40, rest2_sample_ms: 100, rest3_sample_ms: 500,
+    }).map(([field, value]) => [field, { value }])),
     scrollLayers: { value: 1 << 6 },
     processors: new Map([
       ["mouse", { multiplier: 1, divisor: 1 }],
@@ -368,6 +422,7 @@ function demoDevice() {
     tapMs: 30, maxEntries: 8, keyPressBehaviorId: 1, poolBytes: 1024, maxBytes: 256, maxNameLength: 24,
     macros: [{ slot: 0, name: "fzf", steps: [{ type: "keys", packed }], unsaved: false }],
   };
+  const displaySettings = { auto_off_seconds: 15, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: false };
   const connectionSettings = {
     priority: "usb",
     profiles: [
@@ -380,6 +435,9 @@ function demoDevice() {
     supportsCombos: true,
     supportsRuntimeBehaviors: true,
     supportsMacros: true,
+    supportsDisplaySettings: true,
+    async readDisplaySettings() { return { ...displaySettings }; },
+    async saveDisplaySettings(changes) { Object.assign(displaySettings, Object.fromEntries(changes)); },
     async readBehaviorSettings() { return structuredClone(behaviorSettings); },
     async saveBehaviorSettings(_original, draft) {
       behaviorSettings = draft.map((entry) => {
@@ -439,7 +497,8 @@ function demoDevice() {
     },
     async save(_snapshot, changes) {
       for (const [field, value] of changes) {
-        if (field === "cpi" || field === "scrollLayers") values[field].value = value;
+        if (field === "scrollLayers") values.scrollLayers.value = value;
+        else if (values.sensor.has(field)) values.sensor.get(field).value = value;
         else values.processors.set(field, { multiplier: value, divisor: 1 });
       }
       return new Map([...changes.keys()].map((field) => [field, null]));

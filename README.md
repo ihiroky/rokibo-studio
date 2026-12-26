@@ -1,6 +1,6 @@
 # Rokibo Studio
 
-Rokibo Rev.2 のキーマップ、コンボ、トラックボールを設定する Web アプリです。
+Rokibo Rev.2 のキーマップ、コンボ、トラックボール、ドングルのディスプレイを設定する Web アプリです。
 [GitHub Pages](https://ihiroky.github.io/rokibo-studio/) で公開しています。対応ファームウェアは [zmk-config-rokibo_rev2](https://github.com/ihiroky/zmk-config-rokibo_rev2) で配布しています。
 
 ## ローカルで使う
@@ -15,7 +15,9 @@ Chrome または Edge で `http://127.0.0.1:4173/` を開きます。
 「接続」では、対応ファームウェアの Bluetooth プロファイルの切り替え、名前変更、ペアリング解除と、USB／Bluetooth の入力の優先順位を変更できます。ドングルは起動時に USB を優先します。
 
 CPI、カーソル感度、スクロール倍率は既存の Studio RPC を使います。
-スクロールレイヤーの編集には、zmk-module-rokibo-trackball の `rokibo__trackball` サブシステムを持つ Rokibo Rev.2 ファームウェアが必要です。キー動作の編集には zmk-module-runtime-behaviors の `ihiroky__runtime_behaviors` サブシステムが必要です。
+「トラックボール」では、最小報告間隔と、センサーが休止に移る時間・休止中の読み取り間隔も変更できます。
+「ディスプレイ」では、IPS 付きドングルの自動消灯、起動ロゴ、電池残量の色、キー表示の配列を変更できます。`rokibo__display` サブシステムを持つファームウェアが必要です。
+スクロールレイヤーの編集には、[zmk-module-runtime-input-processor](https://github.com/ihiroky/zmk-module-runtime-input-processor) の `rokibo__trackball` サブシステムを持つ Rokibo Rev.2 ファームウェアが必要です。キー動作の編集には zmk-module-runtime-behaviors の `ihiroky__runtime_behaviors` サブシステムが必要です。
 キーマップでは、実機の物理配置からキーを選び、キー動作と引数を編集できます。
 「適用」はページ内の下書きを更新し、「保存」でレイヤー名とキー割り当てを本体に書き込みます。
 「Shift を文字に変換して表示」を有効にすると、たとえば Shift+2 を日本語 (JIS) では `"`、英語 (US) では `@` と表示します。
