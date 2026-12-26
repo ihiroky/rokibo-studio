@@ -102,6 +102,19 @@ export function pickerBaseKeycode(value) {
   return keyboardKeys.has(base) ? keyboardPage | base : base;
 }
 
+function matches(choices, value) {
+  return !choices.length || choices.some((item) => {
+    if (item.kind === "constant") return item.value === value;
+    if (item.kind === "nil") return value === 0;
+    if (item.kind === "range") return value >= item.min && value <= item.max;
+    return true;
+  });
+}
+
+export function matchingSetIndex(sets, values) {
+  return sets.findIndex((set) => set.every((choices, i) => matches(choices, values[i])));
+}
+
 export function bindingLabel(binding, behavior, layers, options) {
   if (!binding || binding.behaviorId < 0) return { primary: "—", secondary: "" };
   const name = behavior?.name ?? `Behavior ${binding.behaviorId}`;
@@ -117,8 +130,10 @@ export function bindingLabel(binding, behavior, layers, options) {
     return keyBindingLabel(binding.param2, hold, options);
   }
 
-  const parameters = behavior?.sets[0] ?? [];
-  const values = [binding.param1, binding.param2].map((value, index) => {
+  const sets = behavior?.sets ?? [];
+  const params = [binding.param1, binding.param2];
+  const parameters = sets[Math.max(0, matchingSetIndex(sets, params))] ?? [];
+  const values = params.map((value, index) => {
     const choices = parameters[index] ?? [];
     const constant = choices.find((item) => item.kind === "constant" && item.value === value);
     if (constant?.name) return constant.name;
@@ -126,5 +141,10 @@ export function bindingLabel(binding, behavior, layers, options) {
     if (choices.some(({ kind }) => kind === "hid")) return keycodeLabel(value, options);
     return choices.some(({ kind }) => kind !== "nil") ? value : undefined;
   }).filter((value) => value !== undefined);
+  if (kind === "bluetooth") {
+    // Put the profile number in the larger first line; the command name can wrap below it.
+    const [command, ...profile] = values;
+    return { primary: ["BT", ...profile].join(" "), secondary: String(command ?? "") };
+  }
   return { primary: name, secondary: values.join(" / ") };
 }

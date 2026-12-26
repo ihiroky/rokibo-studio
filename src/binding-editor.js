@@ -1,4 +1,6 @@
-import { keycodeOptions, leftShift, modifierOptions, pickerBaseKeycode, shiftedKeycodeOptions, shiftMask } from "./keycodes.js";
+import {
+  keycodeOptions, leftShift, matchingSetIndex, modifierOptions, pickerBaseKeycode, shiftedKeycodeOptions, shiftMask,
+} from "./keycodes.js";
 
 const label = (id, name) => Object.assign(document.createElement("label"), { htmlFor: id, textContent: name });
 const control = (type, id) => Object.assign(document.createElement(type), { id, required: true });
@@ -7,15 +9,6 @@ function unsignedField(id, value, min = 0, max = 0xffffffff) {
   const input = control("input", id);
   Object.assign(input, { type: "number", min, max, step: 1, value, inputMode: "numeric" });
   return input;
-}
-
-function matches(choices, value) {
-  return !choices.length || choices.some((item) => {
-    if (item.kind === "constant") return item.value === value;
-    if (item.kind === "nil") return value === 0;
-    if (item.kind === "range") return value >= item.min && value <= item.max;
-    return true;
-  });
 }
 
 export function bindingEditor(behaviorSelect, container, layers, options, current) {
@@ -38,7 +31,7 @@ export function bindingEditor(behaviorSelect, container, layers, options, curren
     const sets = behavior?.sets ?? [];
     const values = initial ? [current.param1, current.param2] : [0, 0];
     container.replaceChildren();
-    const matching = sets.findIndex((set) => set.every((choices, i) => matches(choices, values[i])));
+    const matching = matchingSetIndex(sets, values);
     const fields = document.createElement("div");
     if (sets.length > 1) {
       const picker = control("select", `${behaviorSelect.id}-variant`);

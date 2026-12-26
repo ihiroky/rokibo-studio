@@ -47,3 +47,20 @@ test("selectable shifted characters use the selected layout's physical keycodes"
   assert.equal(codes("jis").get("A（大文字）"), 0x02070004);
   assert.equal(pickerBaseKeycode(0x02000089), 0x70089);
 });
+
+test("labels a binding from the parameter set that matches its values", () => {
+  const constant = (name, value) => ({ kind: "constant", name, value });
+  const bluetooth = {
+    name: "Bluetooth",
+    sets: [
+      [[constant("Next Profile", 1), constant("Clear Selected Profile", 0)], []],
+      [[constant("Select Profile", 3), constant("Disconnect Profile", 5)],
+        [{ kind: "range", name: "Profile", min: 0, max: 5 }]],
+    ],
+  };
+  const label = (param1, param2) => bindingLabel({ behaviorId: 1, param1, param2 }, bluetooth, [], {});
+  assert.deepEqual(label(3, 0), { primary: "BT 0", secondary: "Select Profile" });
+  assert.deepEqual(label(5, 4), { primary: "BT 4", secondary: "Disconnect Profile" });
+  assert.deepEqual(label(0, 0), { primary: "BT", secondary: "Clear Selected Profile" });
+  assert.deepEqual(label(9, 0), { primary: "BT", secondary: "9" });
+});
