@@ -5,7 +5,7 @@ import { decode, first, message, nested, repeatedUint, sint, string, text, uint,
 import { frame, frameDecoder } from "../src/serial.js";
 import { decodeBehavior, encodeRules } from "../src/behavior-rpc.js";
 import { bindingLabel } from "../src/keycodes.js";
-import { applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorKeys } from "../src/behavior-catalog.js";
+import { applyMacros, applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorKeys } from "../src/behavior-catalog.js";
 
 const custom = 100;
 const rip = 9;
@@ -763,6 +763,19 @@ test("hides only certainly unused free slots and applies stored names", () => {
   ]);
   assert.deepEqual(bindingLabel({ behaviorId: 12, param1: 1, param2: 0 }, behaviors.get(12), [], {}),
     { primary: "Esc", secondary: "DT 12" });
+});
+
+test("offers macros by name, and keeps referenced slots without a macro", () => {
+  const behaviors = () => new Map([[13, { id: 13, name: "Runtime Macro", sets: [[[{ kind: "range", min: 0, max: 3 }], []]] }]]);
+  const choices = (map) => map.get(13).sets[0][0].map(({ name, value }) => [name, value]);
+  const macros = { maxEntries: 4, macros: [{ slot: 1, name: "fzf", steps: [] }] };
+  const used = usedBehaviorKeys({ layers: [{ bindings: [{ behaviorId: 13, param1: 3 }] }] });
+  const applied = applyMacros(behaviors(), macros, used);
+  assert.deepEqual(choices(applied), [["fzf", 1], ["未定義 (スロット 3)", 3]]);
+  assert.deepEqual(bindingLabel({ behaviorId: 13, param1: 1, param2: 0 }, applied.get(13), [], {}),
+    { primary: "fzf", secondary: "Runtime Macro" });
+  assert.equal(choices(applyMacros(behaviors(), macros, null)).length, 4);
+  assert.equal(applyMacros(behaviors(), { maxEntries: 4, macros: [] }, new Set()).get(13).hidden, true);
 });
 
 test("discards staged runtime behavior writes when the device rejects one", async () => {

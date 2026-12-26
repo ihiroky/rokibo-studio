@@ -1,7 +1,7 @@
 import { RokiboDevice, sensorFields } from "./device.js";
 import { demoBehaviorSettings, demoKeymap } from "./demo-keymap.js";
 import { sameBehavior, sameRules } from "./behavior-rpc.js";
-import { applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
+import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
 import { keymapView } from "./keymap.js";
 import { comboView } from "./combos.js";
 import { behaviorView } from "./behaviors.js";
@@ -519,8 +519,9 @@ function demoDevice(connectionSettings = structuredClone(demoConnection)) {
     async read() { return structuredClone(values); },
     async keymapEditor() {
       const data = structuredClone(keymap);
-      applyRuntimeBehaviors(data.behaviors, behaviorSettings,
-        usedBehaviorKeys({ layers: data.layers, combos: comboSettings, macros: macroSettings.macros }));
+      const used = usedBehaviorKeys({ layers: data.layers, combos: comboSettings, macros: macroSettings.macros });
+      applyRuntimeBehaviors(data.behaviors, behaviorSettings, used);
+      applyMacros(data.behaviors, macroSettings, used);
       return data;
     },
     async saveKeymap(changes, renames) {

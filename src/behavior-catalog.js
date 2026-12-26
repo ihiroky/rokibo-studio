@@ -60,3 +60,20 @@ export function applyRuntimeBehaviors(behaviors, runtime, used) {
   }
   return behaviors;
 }
+
+// Every macro shares one behavior; its parameter is the macro's slot. Offers the
+// macros by name, plus empty slots that something still refers to.
+export function applyMacros(behaviors, { macros, maxEntries }, used) {
+  const behavior = [...behaviors.values()].find(({ name }) => name === "Runtime Macro");
+  if (!behavior) return behaviors;
+  const names = new Map(macros.map(({ slot, name }) => [slot, name]));
+  const choices = [];
+  for (let slot = 0; slot < maxEntries; slot++) {
+    if (!names.has(slot) && used && !used.has(`${behavior.id}:${slot}`)) continue;
+    choices.push({ kind: "constant", name: names.get(slot) ?? `未定義 (スロット ${slot})`, value: slot });
+  }
+  behavior.definitions = true;
+  behavior.sets = [[choices, []]];
+  behavior.hidden = !choices.length;
+  return behaviors;
+}
