@@ -98,13 +98,13 @@ export class StudioSerial {
     }
   }
 
-  async request(subsystem, data) {
+  async request(subsystem, data, timeout = this.requestTimeout) {
     if (this.#closed) throw new Error("機器との接続が切れました。");
     const id = ++this.#nextId;
     let timer;
     const result = new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, subsystem });
-      timer = setTimeout(() => reject(new Error("機器からの応答がタイムアウトしました。")), this.requestTimeout);
+      timer = setTimeout(() => reject(new Error("機器からの応答がタイムアウトしました。")), timeout);
     });
 
     try {

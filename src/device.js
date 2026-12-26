@@ -8,6 +8,7 @@ import { applyRuntimeBehaviors, usedBehaviorIds } from "./behavior-catalog.js";
 // Tags from the ZMK Studio, cormoran custom settings and runtime input processor
 // protobuf schemas pinned by the firmware manifest.
 const customTag = 100;
+const coreTag = 3;
 const keymapTag = 5;
 const behaviorsTag = 4;
 const bluetooth = "cormoran_ble";
@@ -28,6 +29,8 @@ export const sensorFields = [
 const displayFields = ["auto_off_seconds", "logo_ms", "battery_good", "battery_low", "layout_us"];
 // A relayed list arrives item by item. After this pause, the rest is considered lost.
 const listPause = 1000;
+// Deleting every stored record from flash may take longer than an ordinary request.
+const resetTimeout = 30000;
 
 class NoSettingsError extends Error {}
 
@@ -82,6 +85,24 @@ export class RokiboDevice {
     if (result.has(1)) throw new Error(text(nested(result, 1), 1) || "機器が操作を拒否しました。");
     if (!result.has(responseTag)) throw new Error("機器から設定の応答がありません。");
     return nested(result, responseTag);
+  }
+
+  // ZMK's settings reset covers the keymap and every custom setting, and a dongle relays it to both
+  // halves. Bluetooth pairings and profile names are kept.
+  async resetSettings() {
+    const response = await this.#serial.request(coreTag, uint(4, 1), resetTimeout);
+    if (first(response, 4) !== 1) {
+      throw new Error("機器が初期化を完了できませんでした。一部の設定だけが初期値に戻っている場合があります。");
+    }
+    // The reset leaves these modules running on their old values. Discarding makes them load the
+    // stored ones, which are now the defaults. Layer names alone keep their old value until a restart.
+    try {
+      await this.#serial.request(keymapTag, uint(5, 1));
+      await this.#call("cormoran_rip", 21, 22);
+      if (this.supportsCombos) await this.#call(runtimeCombo, 10, 4);
+    } catch (error) {
+      throw new Error(`保存済みの設定は消去しましたが、動作への反映を確認できませんでした。キーボードを再起動してください。 ${error.message}`);
+    }
   }
 
   get supportsConnectionSettings() {
