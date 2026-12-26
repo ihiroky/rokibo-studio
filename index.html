@@ -21,10 +21,10 @@
           <div>Rokibo Studio</div>
         </div>
         <nav aria-label="設定メニュー">
-          <a href="#keymap">キーマップ</a>
+          <a href="#keymap" aria-current="page">キーマップ</a>
           <a href="#behaviors">キー操作</a>
           <a href="#combos">マクロとコンボ</a>
-          <a href="#trackball" aria-current="page">トラックボール</a>
+          <a href="#trackball">トラックボール</a>
           <a href="#connection">接続</a>
         </nav>
         <div class="header-connection">
@@ -69,15 +69,15 @@
     <main id="main">
       <div class="topbar">
         <div>
-          <h1 id="page-title" tabindex="-1">トラックボール</h1>
-          <p id="page-description">カーソル移動とスクロールの設定を調整します。</p>
+          <h1 id="page-title" tabindex="-1">キーマップ</h1>
+          <p id="page-description">レイヤーを選び、キーをクリックして割り当てを編集します。</p>
         </div>
       </div>
 
       <p class="feedback" id="notice" role="status" hidden></p>
       <p class="feedback error" id="error" role="alert" hidden></p>
 
-      <section id="trackball" aria-labelledby="page-title">
+      <section id="trackball" aria-labelledby="page-title" hidden>
         <form id="settings">
           <div class="settings-grid">
             <section class="card sensor-card" aria-labelledby="sensor-heading">
@@ -128,7 +128,7 @@
         </form>
       </section>
 
-      <section id="keymap" aria-labelledby="page-title" hidden>
+      <section id="keymap" aria-labelledby="page-title">
         <p id="keymap-status" class="feedback" role="status">USB 接続後にキーマップを読み取ります。</p>
         <div id="keymap-content" hidden>
           <div class="keymap-toolbar">
