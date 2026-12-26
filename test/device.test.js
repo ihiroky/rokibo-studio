@@ -11,14 +11,19 @@ const rip = 9;
 const settings = 3;
 const sensor = 19;
 const trackball = 12;
+const display = 14;
 const bluetooth = 21;
 const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
 
-function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler } = {}) {
+function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, displayValues } = {}) {
   let output;
-  let cpi = 600;
+  const sensorValues = {
+    cpi: 600, report_interval_min_ms: 8,
+    run_downshift_ms: 128, rest1_downshift_ms: 5000, rest2_downshift_ms: 17000,
+    rest1_sample_ms: 40, rest2_sample_ms: 100, rest3_sample_ms: 500,
+  };
   let mask = 64;
   let stagedMask = mask;
   const processors = [
@@ -50,7 +55,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     if (index === macroSubsystem) return macroHandler(data);
     if (index === behaviorSubsystem) return behaviorHandler(data);
     if (index === trackball) {
-      // zmk-module-rokibo-trackball: GetInfo 1, SetConfig 2, Save 3, Discard 4; Info is 2.
+      // zmk-module-runtime-input-processor: GetInfo 1, SetConfig 2, Save 3, Discard 4; Info is 2.
       const info = () => message(2, message(1, [...uint(1, mask), ...uint(2, 16), ...uint(3, 1)]));
       if (data.has(1)) return failScrollLayerRead ? message(1, string(1, "read failed")) : info();
       if (data.has(2)) {
@@ -120,18 +125,39 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     if (data.has(1)) {
       const scope = nested(nested(data, 1), 1);
       assert.equal(first(scope, 1), sensor);
-      assert.equal(text(scope, 3), "cpi");
       assert.equal(first(scope, 4), 0xffffffff);
-      notify(settings, message(1, message(2, setting(sensor, "cpi@right", cpi, 2))));
+      const prefix = scope.has(3) ? text(scope, 3) : "";
+      if (silentSensor()) return message(2);
+      for (const [field, value] of Object.entries(sensorValues)) {
+        const key = `${field}@right`;
+        if (!key.startsWith(prefix) || (!prefix && dropFromList.includes(field))) continue;
+        notify(settings, message(1, message(2, setting(sensor, key, value, 2))));
+      }
+      // An older driver also lists settings that Studio does not edit.
+      if (!prefix) notify(settings, message(1, message(2, setting(sensor, "smart_algorithm@right", 1, 2))));
       return message(2, uint(1, 1));
+    }
+    if (data.has(2)) {
+      const reference = nested(nested(data, 2), 1);
+      assert.equal(first(reference, 1), display);
+      const value = displayValues[text(reference, 2)];
+      const encoded = typeof value === "boolean" ? uint(3, Number(value)) : uint(2, value);
+      return message(3, message(1, [...uint(1, display), ...string(2, text(reference, 2)), ...message(9, encoded)]));
     }
     const write = nested(data, 3);
     assert.equal(first(write, 3), 1);
     const reference = nested(write, 1);
+    if (first(reference, 1) === display) {
+      const value = nested(write, 2);
+      displayValues[text(reference, 2)] = value.has(3) ? first(value, 3) === 1 : first(value, 2);
+      return message(2, uint(1, 1));
+    }
     assert.equal(first(reference, 1), sensor);
     assert.equal(first(reference, 3), 2);
-    cpi = first(nested(write, 2), 2);
-    persisted.push("cpi");
+    const [field] = text(reference, 2).split("@");
+    if (rejectWrites.includes(field)) return message(2);
+    sensorValues[field] = first(nested(write, 2), 2);
+    persisted.push(field);
     return message(2);
   }
 
@@ -190,6 +216,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     if (request.has(1)) {
       const entries = [[rip, "cormoran_rip"], [settings, "cormoran_custom_settings"], [sensor, "cormoran__pmw3610"]];
       if (scrollLayers) entries.push([trackball, "rokibo__trackball"]);
+      if (displayValues) entries.push([display, "rokibo__display"]);
       if (connection) entries.push([bluetooth, "cormoran_ble"]);
       if (comboHandler) entries.push([comboSubsystem, "cormoran__runtime_combo"]);
       if (behaviorHandler) entries.push([behaviorSubsystem, "ihiroky__runtime_behaviors"]);
@@ -247,13 +274,13 @@ test("escapes framing bytes across serial chunks", () => {
   assert.deepEqual(received, [payload]);
 });
 
-test("discovers subsystem indices and saves all four settings", async () => {
+test("discovers subsystem indices and saves the everyday settings", async () => {
   const port = mockPort();
   const device = await RokiboDevice.open(port, () => {});
   try {
     const initial = await device.read();
     assert.deepEqual(initial.layers.map(({ id }) => id), [0, 6]);
-    assert.equal(initial.cpi.value, 600);
+    assert.equal(initial.sensor.get("cpi").value, 600);
     assert.equal(initial.scrollLayers.value, 64);
     const result = await device.save(initial, new Map([
       ["cpi", 800], ["mouse", 1.25], ["scrollLayers", 0], ["scroll", 0.75],
@@ -262,7 +289,7 @@ test("discovers subsystem indices and saves all four settings", async () => {
     assert.deepEqual(port.persisted, ["cpi", "scaling", "scrollLayers", "scaling"]);
 
     const actual = await device.read();
-    assert.equal(actual.cpi.value, 800);
+    assert.equal(actual.sensor.get("cpi").value, 800);
     assert.equal(actual.scrollLayers.value, 0);
     assert.deepEqual(actual.processors.get("mouse"), { id: 1, multiplier: 5, divisor: 4 });
     assert.deepEqual(actual.processors.get("scroll"), { id: 0, multiplier: 3, divisor: 4 });
@@ -282,7 +309,7 @@ test("loads the existing settings on a version without scroll layer editing", as
     const data = await device.read();
     assert.equal(data.scrollLayers, null);
     assert.equal(data.scrollLayerError, undefined);
-    assert.equal(data.cpi.value, 600);
+    assert.equal(data.sensor.get("cpi").value, 600);
     assert.equal(data.processors.size, 2);
   } finally {
     await device.close();
@@ -295,11 +322,72 @@ test("keeps other trackball controls available when the scroll layer mask cannot
     const data = await device.read();
     assert.equal(data.scrollLayers, null);
     assert.match(data.scrollLayerError, /read failed/);
-    assert.equal(data.cpi.value, 600);
+    assert.equal(data.sensor.get("cpi").value, 600);
     assert.equal(data.processors.size, 2);
   } finally {
     await device.close();
   }
+});
+
+test("fetches sensor settings lost from the list, then saves them one at a time", async () => {
+  const port = mockPort({ dropFromList: ["rest2_sample_ms"], rejectWrites: ["rest3_sample_ms"] });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const initial = await device.read();
+    assert.equal(initial.sensor.size, 8);
+    assert.equal(initial.sensor.get("report_interval_min_ms").value, 8);
+    assert.equal(initial.sensor.get("rest2_sample_ms").value, 100);
+    const result = await device.save(initial, new Map([
+      ["report_interval_min_ms", 0], ["rest2_sample_ms", 200], ["rest3_sample_ms", 600],
+    ]));
+    assert.equal(result.get("report_interval_min_ms"), null);
+    assert.equal(result.get("rest2_sample_ms"), null);
+    assert.match(result.get("rest3_sample_ms"), /受け付けません/);
+    assert.deepEqual(port.persisted, ["report_interval_min_ms", "rest2_sample_ms"]);
+    assert.equal((await device.read()).sensor.get("report_interval_min_ms").value, 0);
+  } finally {
+    await device.close();
+  }
+});
+
+test("stops writing sensor settings once the sensor no longer answers", async () => {
+  let silent = false;
+  const port = mockPort({ silentSensor: () => silent });
+  port.requestTimeout = 50;
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const initial = await device.read();
+    silent = true;
+    const result = await device.save(initial, new Map([["cpi", 800], ["run_downshift_ms", 256], ["mouse", 2]]));
+    assert.match(result.get("cpi"), /取得できません/);
+    assert.match(result.get("run_downshift_ms"), /取得できません/);
+    assert.equal(result.get("mouse"), null);
+    assert.deepEqual(port.persisted, ["cpi", "scaling"]);
+    const data = await device.read();
+    assert.equal(data.sensor.size, 0);
+    assert.equal(data.processors.size, 2);
+  } finally {
+    await device.close();
+  }
+});
+
+test("reads and saves the display settings of an IPS dongle", async () => {
+  const displayValues = { auto_off_seconds: 15, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: false };
+  const device = await RokiboDevice.open(mockPort({ displayValues }), () => {});
+  try {
+    assert.equal(device.supportsDisplaySettings, true);
+    assert.deepEqual(await device.readDisplaySettings(), displayValues);
+    await device.saveDisplaySettings(new Map([["auto_off_seconds", 0], ["layout_us", true]]));
+    assert.deepEqual(await device.readDisplaySettings(), {
+      auto_off_seconds: 0, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: true,
+    });
+  } finally {
+    await device.close();
+  }
+
+  const plain = await RokiboDevice.open(mockPort(), () => {});
+  assert.equal(plain.supportsDisplaySettings, false);
+  await plain.close();
 });
 
 test("restores the original ratio if the second RPC fails", async () => {

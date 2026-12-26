@@ -575,3 +575,5 @@ input::placeholder { color: var(--muted); }
 .macro-step-controls { display: flex; flex-wrap: wrap; gap: 1rem; }
 .reset-button { margin-inline-end: auto; }
 .binding-modifiers > .hint { grid-column: 1 / -1; }
+
+#rest-state { white-space: pre-line; }
