@@ -1,4 +1,4 @@
-import { RokiboDevice, sensorFields } from "./device.js";
+import { RokiboDevice, optionalSensorFields, sensorFields } from "./device.js";
 import { demoBehaviorSettings, demoKeymap } from "./demo-keymap.js";
 import { sameBehavior, sameRules } from "./behavior-rpc.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
@@ -30,7 +30,7 @@ const transports = {
 };
 const labels = {
   cpi: "CPI", mouse: "カーソル感度", scrollLayers: "スクロールするレイヤー", scroll: "スクロール倍率",
-  report_interval_min_ms: "最小報告間隔",
+  report_interval_min_ms: "最小報告間隔", force_awake: "操作中はセンサーを休止させない",
   run_downshift_ms: "休止1に移るまで", rest1_downshift_ms: "休止1から休止2に移るまで",
   rest2_downshift_ms: "休止2から休止3に移るまで",
   rest1_sample_ms: "休止1の読み取り間隔", rest2_sample_ms: "休止2の読み取り間隔", rest3_sample_ms: "休止3の読み取り間隔",
@@ -111,15 +111,18 @@ function render(data) {
   snapshot = data;
   cpiOptions(data?.sensor.get("cpi")?.value);
   for (const [field, input] of sensorInputs) {
-    if (input !== cpi) input.value = data?.sensor.get(field)?.value ?? "";
+    const value = data?.sensor.get(field)?.value;
+    if (input.type === "checkbox") input.checked = value ?? false;
+    else if (input !== cpi) input.value = value ?? "";
   }
   if (data && !data.sensor.has("cpi")) cpi.replaceChildren(new Option("取得できません", ""));
   const cpiState = element("cpi-state");
-  const missing = sensorFields.filter((field) => !data?.sensor.has(field));
+  const missing = sensorFields.filter((field) => !optionalSensorFields.includes(field) && !data?.sensor.has(field));
   cpiState.hidden = !data || !missing.length;
-  cpiState.textContent = missing.length === sensorFields.length
+  cpiState.textContent = !data?.sensor.size
     ? "右側のセンサーの接続を確認し、読み直してください。"
     : `一部の設定を取得できませんでした（${missing.map((field) => labels[field]).join("、")}）。読み直してください。`;
+  element("force-awake-state").hidden = !data?.sensor.size || data.sensor.has("force_awake");
   cursor.value = data ? displayedScale(data, "mouse") : "";
   scroll.value = data ? displayedScale(data, "scroll") : "";
   renderLayerOptions();
@@ -171,6 +174,10 @@ function currentChanges() {
   if (!snapshot) return changes;
   for (const [field, { value }] of snapshot.sensor) {
     const input = sensorInputs.get(field);
+    if (input.type === "checkbox") {
+      if (input.checked !== value) changes.set(field, input.checked);
+      continue;
+    }
     // An empty field counts as a change so that saving reports it as missing.
     if (input.value === "" || Number(input.value) !== value) changes.set(field, Number(input.value));
   }
@@ -433,7 +440,8 @@ function restoreDraft(field, value) {
     const input = sensorInputs.get(field) ?? { mouse: cursor, scroll }[field];
     if (sensorInputs.has(field) && !snapshot.sensor.has(field)) return;
     if (input.options && ![...input.options].some((option) => Number(option.value) === value)) return;
-    input.value = value;
+    if (input.type === "checkbox") input.checked = value;
+    else input.value = value;
   }
 }
 
@@ -457,6 +465,7 @@ function demoDevice(connectionSettings = structuredClone(demoConnection)) {
       cpi: 600, report_interval_min_ms: 8,
       run_downshift_ms: 128, rest1_downshift_ms: 5000, rest2_downshift_ms: 17000,
       rest1_sample_ms: 40, rest2_sample_ms: 100, rest3_sample_ms: 500,
+      force_awake: false,
     }).map(([field, value]) => [field, { value }])),
     scrollLayers: { value: 1 << 6 },
     processors: new Map([

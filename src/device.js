@@ -25,7 +25,10 @@ export const sensorFields = [
   "cpi", "report_interval_min_ms",
   "run_downshift_ms", "rest1_downshift_ms", "rest2_downshift_ms",
   "rest1_sample_ms", "rest2_sample_ms", "rest3_sample_ms",
+  "force_awake",
 ];
+// Missing from firmware with an older sensor driver.
+export const optionalSensorFields = ["force_awake"];
 const displayFields = ["auto_off_seconds", "logo_ms", "battery_good", "battery_low", "layout_us"];
 // A relayed list arrives item by item. After this pause, the rest is considered lost.
 const listPause = 1000;
@@ -207,7 +210,7 @@ export class RokiboDevice {
   }
 
   // `partial` returns what has arrived so far, for replies that may lose some of their items.
-  async #collect(name, readNotification, request, partial = () => undefined) {
+  async #collect(name, readNotification, request, partial = () => undefined, timeout = this.#serial.requestTimeout + 500) {
     const index = this.#subsystems.get(name);
     let timer;
     let listener;
@@ -227,7 +230,7 @@ export class RokiboDevice {
         }, time);
       };
       this.#listeners.add(listener);
-      wait(this.#serial.requestTimeout + 500);
+      wait(timeout);
     });
     try {
       const [result] = await Promise.all([notifications, request()]);
@@ -374,7 +377,7 @@ export class RokiboDevice {
     }, () => this.#call("cormoran_rip", 1, 2));
   }
 
-  async #listSensorSettings(fields, prefix) {
+  async #listSensorSettings(fields, prefix, timeout) {
     const namespace = this.#subsystems.get(sensor);
     const scope = [...uint(1, namespace), ...(prefix ? string(3, prefix) : []), ...uint(4, allSources)];
     const found = new Map();
@@ -386,7 +389,7 @@ export class RokiboDevice {
       if (first(setting, 1, 0) !== namespace || !fields.includes(field)) return;
       found.set(field, parseSetting(setting));
       if (found.size === fields.length) return found;
-    }, () => this.#call(customSettings, 1, 2, message(1, scope)), () => found.size ? found : undefined);
+    }, () => this.#call(customSettings, 1, 2, message(1, scope)), () => found.size ? found : undefined, timeout);
   }
 
   // On a dongle these come from the right half over BLE, which may drop part of a long list.
@@ -394,7 +397,9 @@ export class RokiboDevice {
     const found = await this.#listSensorSettings(sensorFields);
     for (const field of sensorFields) {
       if (found.has(field)) continue;
-      const retried = await this.#listSensorSettings([field], `${field}@`).catch(() => null);
+      // The sensor has just answered, so do not wait long for a setting it may not have.
+      const timeout = optionalSensorFields.includes(field) ? listPause : undefined;
+      const retried = await this.#listSensorSettings([field], `${field}@`, timeout).catch(() => null);
       if (!retried) break;
       found.set(field, retried.get(field));
     }

@@ -573,7 +573,7 @@ input::placeholder { color: var(--muted); }
 .wide-dialog h2 { font-size: 1.15rem; }
 .wide-dialog summary { cursor: pointer; font-weight: 650; }
 .behavior-field { margin-block-start: .85rem; }
-.behavior-field > label { display: block; }
+.behavior-field > label:not(.combo-toggle) { display: block; }
 .behavior-field > :is(select, input) {
   display: block;
   inline-size: 100%;

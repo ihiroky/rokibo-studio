@@ -18,6 +18,7 @@ Chrome または Edge で `http://127.0.0.1:4173/` を開きます。
 
 CPI、カーソル感度、スクロール倍率は既存の Studio RPC を使います。
 「トラックボール」では、最小報告間隔と、センサーが休止に移る時間・休止中の読み取り間隔も変更できます。
+「操作中はセンサーを休止させない」を有効にすると、キーやボールの操作が約30秒なくなるまでセンサーを休止させません。`force_awake` 設定を持つセンサードライバーを組み込んだファームウェアが必要です。
 「ディスプレイ」では、IPS 付きドングルの自動消灯、起動ロゴ、電池残量の色、キー表示の配列を変更できます。`rokibo__display` サブシステムを持つファームウェアが必要です。
 スクロールレイヤーの編集には、[zmk-module-runtime-input-processor](https://github.com/ihiroky/zmk-module-runtime-input-processor) の `rokibo__trackball` サブシステムを持つ Rokibo Rev.2 ファームウェアが必要です。キー動作の編集には zmk-module-runtime-behaviors の `ihiroky__runtime_behaviors` サブシステムが必要です。
 キーマップでは、実機の物理配置からキーを選び、キー動作と引数を編集できます。
