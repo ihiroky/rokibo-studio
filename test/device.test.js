@@ -17,7 +17,7 @@ const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
 
-function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, displayValues } = {}) {
+function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, displayValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
   const sensorValues = {
     cpi: 600, report_interval_min_ms: 8,
@@ -31,6 +31,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     { id: 0, name: "scroll", multiplier: 1, divisor: 1 },
   ];
   const persisted = [];
+  const resets = [];
   let baseName = "Base";
   let baseKey = { behaviorId: 7, param1: 0x70004, param2: 0 };
   let priority = 0;
@@ -105,6 +106,10 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
         }
         return message(2);
       }
+      if (data.has(21)) {
+        resets.push("scaling");
+        return failDiscard ? message(1, string(1, "discard failed")) : message(22);
+      }
       if (data.has(20)) {
         persisted.push("scaling");
         return message(21);
@@ -165,8 +170,19 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     const envelope = decode(bytes);
     const id = first(envelope, 1);
     const reply = (tag, payload) => send(message(1, [...uint(1, id), ...message(tag, payload)]));
+    if (envelope.has(3)) {
+      assert.equal(first(nested(envelope, 3), 4), 1);
+      resets.push("stored");
+      reply(3, uint(4, resetResult));
+      return;
+    }
     if (envelope.has(5)) {
       const request = nested(envelope, 5);
+      if (request.has(5)) {
+        resets.push("keymap");
+        reply(5, uint(5, 1));
+        return;
+      }
       if (request.has(1)) {
         const layer = (id, name, key) => message(1, [...uint(1, id), ...string(2, name), ...message(3, key)]);
         reply(5, message(1, [
@@ -234,6 +250,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     readable: new ReadableStream({ start(controller) { output = controller; } }),
     writable: new WritableStream({ write: receive }),
     persisted,
+    resets,
     async open() {},
     async close() {},
   };
@@ -388,6 +405,38 @@ test("reads and saves the display settings of an IPS dongle", async () => {
   const plain = await RokiboDevice.open(mockPort(), () => {});
   assert.equal(plain.supportsDisplaySettings, false);
   await plain.close();
+});
+
+test("resets stored settings, then makes the modules load the defaults", async () => {
+  const comboHandler = (data) => {
+    assert.ok(data.has(10));
+    port.resets.push("combos");
+    return message(4);
+  };
+  const port = mockPort({ comboHandler });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    await device.resetSettings();
+    assert.deepEqual(port.resets, ["stored", "keymap", "scaling", "combos"]);
+  } finally {
+    await device.close();
+  }
+});
+
+test("reports whether a failed reset has erased the stored settings", async () => {
+  for (const [options, message, resets] of [
+    [{ resetResult: 0 }, /初期化を完了できませんでした/, ["stored"]],
+    [{ failDiscard: true }, /消去しましたが.*再起動/, ["stored", "keymap", "scaling"]],
+  ]) {
+    const port = mockPort(options);
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      await assert.rejects(device.resetSettings(), message);
+      assert.deepEqual(port.resets, resets);
+    } finally {
+      await device.close();
+    }
+  }
 });
 
 test("restores the original ratio if the second RPC fails", async () => {

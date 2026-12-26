@@ -17,6 +17,7 @@ const connectionToggle = connectionPicker.querySelector("summary");
 const connectionOptions = connectionPicker.querySelectorAll("[data-connect]");
 const reloadButton = element("reload");
 const saveButton = element("save");
+const resetButton = element("reset-settings");
 const cpi = element("cpi");
 const cursor = element("cursor-scale");
 const scroll = element("scroll-scale");
@@ -39,7 +40,7 @@ const pages = {
   behaviors: ["キー動作", "Hold-Tap、Mod-Morph、Tap Dance の定義を編集します。"],
   combos: ["マクロとコンボ", "キー操作を順に実行するマクロと、複数のキーを同時に押したときの動作を設定します。"],
   display: ["ディスプレイ", "IPS 付きドングルの画面の表示を調整します。"],
-  connection: ["接続", "キーボードの入力先と Bluetooth のペアリングを管理します。"],
+  connection: ["接続", "キーボードの入力先と Bluetooth のペアリングの管理と、設定の初期化を行います。"],
 };
 
 let device;
@@ -197,6 +198,7 @@ function updateControls() {
   for (const input of layerOptions.querySelectorAll("input")) input.disabled = !enabled;
   saveButton.disabled = !enabled || !currentChanges().size;
   reloadButton.disabled = busy || !device;
+  resetButton.disabled = busy || !device;
   connectButton.disabled = busy;
   connectButton.textContent = mode === "demo" ? "デモを終了" : mode ? "切断" : "USB 接続";
   for (const button of connectionOptions) {
@@ -344,6 +346,38 @@ reloadButton.addEventListener("click", () => working(async () => {
   }
 }));
 
+resetButton.addEventListener("click", async () => {
+  if (busy || !device) return;
+  if (!window.confirm("キーマップ、キー動作、マクロ、コンボ、トラックボール、ディスプレイの設定をすべて初期値に戻しますか？ 保存していない編集も破棄します。この操作は取り消せません。")) return;
+  await working(async () => {
+    const current = device;
+    try {
+      await current.resetSettings();
+    } finally {
+      // Even a failed reset may have changed some settings. Detach the views so that they drop their
+      // data; render() attaches them again. The connection settings are not part of the reset.
+      if (device === current) {
+        for (const view of [keymap, combos, behaviors]) view.setDevice(undefined);
+        display.update(undefined);
+        render(undefined);
+      }
+    }
+    if (device !== current) return;
+    let data;
+    try {
+      data = await current.read();
+    } catch {
+      throw new Error("設定を初期化しましたが、初期化後の設定を読み取れませんでした。読み直してください。");
+    }
+    if (device !== current) return;
+    render(data);
+    if (data.sensor.size) feedback("notice", mode === "demo" ? "デモの設定を初期化しました。" : "すべての設定を初期化しました。変更したレイヤー名は、キーボードを再起動すると初期値に戻ります。");
+    else feedback("error", "設定を初期化しましたが、右側のセンサーから応答がありません。センサーの設定は残っている場合があります。右側を接続してから、もう一度初期化してください。");
+  });
+  // The button is at the bottom of the page and the result at the top.
+  element("page-title").focus();
+});
+
 form.addEventListener("input", updateControls);
 // The browser cannot focus an invalid field inside a closed section.
 form.addEventListener("invalid", (event) => {
@@ -394,7 +428,15 @@ function restoreDraft(field, value) {
   }
 }
 
-function demoDevice() {
+const demoConnection = {
+  priority: "usb",
+  profiles: [
+    { index: 0, name: "デモ PC", connected: true, active: true, open: false },
+    { index: 1, name: "", connected: false, active: false, open: true },
+  ],
+};
+
+function demoDevice(connectionSettings = structuredClone(demoConnection)) {
   const keymap = demoKeymap();
   let comboSettings = {
     maxSlots: 8,
@@ -423,13 +465,6 @@ function demoDevice() {
     macros: [{ slot: 0, name: "fzf", steps: [{ type: "keys", packed }], unsaved: false }],
   };
   const displaySettings = { auto_off_seconds: 15, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: false };
-  const connectionSettings = {
-    priority: "usb",
-    profiles: [
-      { index: 0, name: "デモ PC", connected: true, active: true, open: false },
-      { index: 1, name: "", connected: false, active: false, open: true },
-    ],
-  };
   return {
     supportsConnectionSettings: true,
     supportsCombos: true,
@@ -503,6 +538,7 @@ function demoDevice() {
       }
       return new Map([...changes.keys()].map((field) => [field, null]));
     },
+    async resetSettings() { Object.assign(this, demoDevice(connectionSettings)); },
     async close() {},
   };
 }
