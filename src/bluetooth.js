@@ -12,7 +12,8 @@ export class StudioBluetoothPort {
   static async request() {
     const device = await navigator.bluetooth.requestDevice({
       // Rokibo's current advertisements carry its name, but not the Studio UUID.
-      filters: [{ services: [serviceUuid] }, { name: "rokibo_rev2" }],
+      // Firmware before the rename advertises "rokibo_rev2".
+      filters: [{ services: [serviceUuid] }, { name: "rokibo" }, { name: "rokibo_rev2" }],
       optionalServices: [serviceUuid],
     });
     return new StudioBluetoothPort(device);
