@@ -60,7 +60,7 @@ export function demoKeymap() {
     return { width: 100, height: 100, x: bottomX[column], y: bottomY[column], rotation,
       originX: bottomX[column] + 50, originY: bottomY[column] + 50 };
   });
-  return { layers, behaviors, maxLayerNameLength: 20, layout: { name: "Rokibo Rev.2 (デモ)", keys } };
+  return { layers, behaviors, maxLayerNameLength: 20, layout: { name: "Rokibo (デモ)", keys } };
 }
 
 export function demoBehaviorSettings() {
