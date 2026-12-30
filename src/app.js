@@ -7,6 +7,7 @@ import { comboView } from "./combos.js";
 import { behaviorView } from "./behaviors.js";
 import { connectionView } from "./connection.js";
 import { displayView } from "./display.js";
+import { touchpadView } from "./touchpad.js";
 import { StudioBluetoothPort } from "./bluetooth.js";
 
 const element = (id) => document.getElementById(id);
@@ -37,6 +38,7 @@ const labels = {
 };
 const pages = {
   trackball: ["トラックボール", "カーソル移動とスクロールの設定を調整します。"],
+  touchpad: ["タッチパッド", "ボールで行うスクロール、ズーム、スワイプの感度と慣性を調整します。"],
   keymap: ["キーマップ", "レイヤーを選び、キーをクリックして割り当てを編集します。"],
   behaviors: ["キー動作", "Hold-Tap、Mod-Morph、Tap Dance の定義を編集します。"],
   combos: ["マクロとコンボ", "キー操作を順に実行するマクロと、複数のキーを同時に押したときの動作を設定します。"],
@@ -69,6 +71,7 @@ const behaviors = behaviorView({
 });
 const connection = connectionView({ working, busy: () => busy, feedback });
 const display = displayView({ working, busy: () => busy, feedback });
+const touchpad = touchpadView({ working, busy: () => busy, feedback });
 
 function navigate(focus = false) {
   const hash = location.hash.slice(1);
@@ -88,6 +91,7 @@ function navigate(focus = false) {
   behaviors.update();
   connection.loadIfNeeded();
   display.loadIfNeeded();
+  touchpad.loadIfNeeded();
 }
 
 function feedback(id, message) {
@@ -218,6 +222,7 @@ function updateControls() {
   element("status-dot").dataset.state = connectionProgress ? "idle" : transport ? "connected" : mode || "idle";
   connection.update(device);
   display.update(device);
+  touchpad.update(device);
   keymap.setDevice(device);
   keymap.update();
   combos.setDevice(device);
@@ -260,6 +265,7 @@ async function working(action) {
     updateControls();
     connection.loadIfNeeded();
     display.loadIfNeeded();
+    touchpad.loadIfNeeded();
   }
 }
 
@@ -359,7 +365,7 @@ resetProgress.addEventListener("cancel", (event) => event.preventDefault());
 
 resetButton.addEventListener("click", async () => {
   if (busy || !device) return;
-  if (!window.confirm("キーマップ、キー動作、マクロ、コンボ、トラックボール、ディスプレイの設定をすべて初期値に戻しますか？ 保存していない編集も破棄します。この操作は取り消せません。")) return;
+  if (!window.confirm("キーマップ、キー動作、マクロ、コンボ、トラックボール、タッチパッド、ディスプレイの設定をすべて初期値に戻しますか？ 保存していない編集も破棄します。この操作は取り消せません。")) return;
   await working(async () => {
     const current = device;
     const step = element("reset-progress-step");
@@ -374,6 +380,7 @@ resetButton.addEventListener("click", async () => {
       if (device === current) {
         for (const view of [keymap, combos, behaviors]) view.setDevice(undefined);
         display.update(undefined);
+        touchpad.update(undefined);
         render(undefined);
       }
     }
@@ -483,14 +490,23 @@ function demoDevice(connectionSettings = structuredClone(demoConnection)) {
     macros: [{ slot: 0, name: "fzf", steps: [{ type: "keys", packed }], unsaved: false }],
   };
   const displaySettings = { auto_off_seconds: 15, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: false };
+  const touchpadSettings = {
+    scroll_scale_percent: 400, swipe_scale_percent: 800, zoom_counts: 400,
+    invert_x: true, invert_y: true, invert_zoom: false,
+    start_threshold: 8, min_contact_ms: 350, settle_ms: 80, settle_max_ms: 1000,
+    coast_speed: 70, coast_drop_percent: 80, coast_boost_percent: 100, coast_stop: 100, coast_ms: 0, inertia_ms: 3000,
+  };
   return {
     supportsConnectionSettings: true,
     supportsCombos: true,
     supportsRuntimeBehaviors: true,
     supportsMacros: true,
     supportsDisplaySettings: true,
+    supportsTouchpadSettings: true,
     async readDisplaySettings() { return { ...displaySettings }; },
     async saveDisplaySettings(changes) { Object.assign(displaySettings, Object.fromEntries(changes)); },
+    async readTouchpadSettings() { return { ...touchpadSettings }; },
+    async saveTouchpadSettings(changes) { Object.assign(touchpadSettings, Object.fromEntries(changes)); },
     async readBehaviorSettings() { return structuredClone(behaviorSettings); },
     async saveBehaviorSettings(_original, draft) {
       behaviorSettings = draft.map((entry) => {

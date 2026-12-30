@@ -13,12 +13,13 @@ const settings = 3;
 const sensor = 19;
 const trackball = 12;
 const display = 14;
+const touchpad = 15;
 const bluetooth = 21;
 const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
 
-function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, resetResult = 1, failDiscard = false } = {}) {
+function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
   const sensorValues = {
     cpi: 600, report_interval_min_ms: 8,
@@ -32,6 +33,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     { id: 1, name: "mouse", multiplier: 1, divisor: 1 },
     { id: 0, name: "scroll", multiplier: 1, divisor: 1 },
   ];
+  const localValues = new Map([[display, displayValues], [touchpad, touchpadValues]]);
   const persisted = [];
   const resets = [];
   let baseName = "Base";
@@ -146,17 +148,19 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     }
     if (data.has(2)) {
       const reference = nested(nested(data, 2), 1);
-      assert.equal(first(reference, 1), display);
-      const value = displayValues[text(reference, 2)];
+      const index = first(reference, 1);
+      const value = localValues.get(index)[text(reference, 2)];
+      if (value === undefined) return message(1, string(1, "Setting not found"));
       const encoded = typeof value === "boolean" ? uint(3, Number(value)) : uint(2, value);
-      return message(3, message(1, [...uint(1, display), ...string(2, text(reference, 2)), ...message(9, encoded)]));
+      return message(3, message(1, [...uint(1, index), ...string(2, text(reference, 2)), ...message(9, encoded)]));
     }
     const write = nested(data, 3);
     assert.equal(first(write, 3), 1);
     const reference = nested(write, 1);
-    if (first(reference, 1) === display) {
+    const values = localValues.get(first(reference, 1));
+    if (values) {
       const value = nested(write, 2);
-      displayValues[text(reference, 2)] = value.has(3) ? first(value, 3) === 1 : first(value, 2);
+      values[text(reference, 2)] = value.has(3) ? first(value, 3) === 1 : first(value, 2);
       return message(2, uint(1, 1));
     }
     assert.equal(first(reference, 1), sensor);
@@ -238,6 +242,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
       const entries = [[rip, "cormoran_rip"], [settings, "cormoran_custom_settings"], [sensor, "cormoran__pmw3610"]];
       if (scrollLayers) entries.push([trackball, "rokibo__trackball"]);
       if (displayValues) entries.push([display, "rokibo__display"]);
+      if (touchpadValues) entries.push([touchpad, "ihiroky__virtual_touchpad"]);
       if (connection) entries.push([bluetooth, "cormoran_ble"]);
       if (comboHandler) entries.push([comboSubsystem, "cormoran__runtime_combo"]);
       if (behaviorHandler) entries.push([behaviorSubsystem, "ihiroky__runtime_behaviors"]);
@@ -440,6 +445,30 @@ test("reads and saves the display settings of an IPS dongle", async () => {
 
   const plain = await RokiboDevice.open(mockPort(), () => {});
   assert.equal(plain.supportsDisplaySettings, false);
+  await plain.close();
+});
+
+test("reads and saves the virtual touchpad settings", async () => {
+  const touchpadValues = {
+    scroll_scale_percent: 400, swipe_scale_percent: 800, zoom_counts: 400,
+    invert_x: true, invert_y: true, invert_zoom: false,
+    start_threshold: 8, min_contact_ms: 350, settle_ms: 80, settle_max_ms: 1000,
+    coast_speed: 70, coast_drop_percent: 80, coast_boost_percent: 100, coast_stop: 100, coast_ms: 0, inertia_ms: 3000,
+  };
+  const initial = { ...touchpadValues };
+  const device = await RokiboDevice.open(mockPort({ touchpadValues }), () => {});
+  try {
+    assert.equal(device.supportsTouchpadSettings, true);
+    assert.deepEqual(await device.readTouchpadSettings(), initial);
+    const changes = { scroll_scale_percent: 300, swipe_scale_percent: 900, zoom_counts: 1200, invert_x: false, coast_speed: 0, coast_ms: 900 };
+    await device.saveTouchpadSettings(new Map(Object.entries(changes)));
+    assert.deepEqual(await device.readTouchpadSettings(), { ...initial, ...changes });
+  } finally {
+    await device.close();
+  }
+
+  const plain = await RokiboDevice.open(mockPort(), () => {});
+  assert.equal(plain.supportsTouchpadSettings, false);
   await plain.close();
 });
 

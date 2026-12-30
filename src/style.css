@@ -254,7 +254,7 @@ h2 { color: var(--accent); font-size: .91rem; font-weight: 700; margin-block-end
 label, legend { font-weight: 700; }
 .hint { color: var(--muted); font-size: .9rem; margin-block: .22rem .65rem; }
 .field-state { color: var(--muted); font-size: .875rem; margin-block: .5rem 0; }
-.scroll-card { grid-column: 1 / -1; }
+.scroll-card, .touchpad-details { grid-column: 1 / -1; }
 .scroll-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.6rem; }
 .scroll-rate { padding-inline-start: 1.35rem; border-inline-start: 1px solid var(--border); }
 fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
