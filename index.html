@@ -320,9 +320,9 @@
               <details class="combo-global">
                 <summary>触れ始めと離した後</summary>
                 <div class="behavior-field">
-                  <label for="touchpad-start-threshold">動き始めのしきい値（0.01 mm）</label>
-                  <input id="touchpad-start-threshold" name="start_threshold" type="number" min="0" max="10000" step="1" required aria-describedby="touchpad-start-threshold-hint">
-                  <p class="hint" id="touchpad-start-threshold-hint">指がこの距離を動くまで、触れたことにしません。スワイプでは 100 未満にしても 100 として扱います。</p>
+                  <label for="touchpad-start-threshold">動き始めのしきい値（mm）</label>
+                  <input id="touchpad-start-threshold" name="start_threshold" type="number" min="0" max="100" step="0.01" data-scale="100" required aria-describedby="touchpad-start-threshold-hint">
+                  <p class="hint" id="touchpad-start-threshold-hint">指がこの距離を動くまで、触れたことにしません。スワイプでは 1 未満にしても 1 として扱います。</p>
                 </div>
                 <div class="behavior-field">
                   <label for="touchpad-min-contact-ms">最短の接触時間（ms）</label>
@@ -358,9 +358,9 @@
                   <p class="hint" id="touchpad-coast-boost-percent-hint">指を離すときの速さを、ボールの最高速度に対する割合で指定します。大きいほど慣性が長く続きます。</p>
                 </div>
                 <div class="behavior-field">
-                  <label for="touchpad-coast-stop">動かし直したとみなす移動量（0.01 mm）</label>
-                  <input id="touchpad-coast-stop" name="coast_stop" type="number" min="0" max="10000" step="1" required aria-describedby="touchpad-coast-stop-hint">
-                  <p class="hint" id="touchpad-coast-stop-hint">約0.1秒間にこの距離を超えて動くと、操作を再開したとみなします。慣性が勝手に止まる場合は大きくします。</p>
+                  <label for="touchpad-coast-stop">ボールの揺れを無視する範囲（mm）</label>
+                  <input id="touchpad-coast-stop" name="coast_stop" type="number" min="0" max="100" step="0.01" data-scale="100" required aria-describedby="touchpad-coast-stop-hint">
+                  <p class="hint" id="touchpad-coast-stop-hint">指を離したあと、約0.1秒間の指の移動量がこの範囲を超えると、操作を再開したとみなします。慣性が勝手に止まる場合は大きくします。</p>
                 </div>
                 <div class="behavior-field">
                   <label for="touchpad-coast-ms">慣性スクロールを止めるまでの時間（ms）</label>

@@ -1,5 +1,6 @@
 // A page that edits a fixed set of firmware settings and saves them together.
 // Form control names are the firmware's setting keys. A select stands for a boolean setting.
+// A number input with data-scale shows the setting divided by that scale, for example mm for 0.01 mm.
 // The element IDs start with `id`; `label` names the settings in messages.
 export function settingsPage({ working, busy, feedback }, {
   id, label, unsupported, isSupported, read, write, check = () => {}, savedNotice = () => "設定を保存しました。",
@@ -15,6 +16,9 @@ export function settingsPage({ working, busy, feedback }, {
   let data;
   let requested = false;
 
+  const scale = (input) => Number(input.dataset.scale ?? 1);
+  // Drops the floating-point error (0.29 * 100), but keeps excess decimals so that validation reports them.
+  const unscale = (input) => Number((Number(input.value) * scale(input)).toFixed(6));
   const supported = () => Boolean(device && isSupported(device));
 
   function update(next) {
@@ -39,7 +43,7 @@ export function settingsPage({ working, busy, feedback }, {
     data = next;
     for (const input of inputs) {
       if (input.type === "checkbox") input.checked = data[input.name];
-      else input.value = String(data[input.name]);
+      else input.value = String(input.type === "number" ? data[input.name] / scale(input) : data[input.name]);
     }
     check(form.elements);
   }
@@ -48,7 +52,7 @@ export function settingsPage({ working, busy, feedback }, {
     const changed = new Map();
     for (const input of inputs) {
       const value = input.type === "checkbox" ? input.checked
-        : input.type === "number" ? Number(input.value) : input.value === "true";
+        : input.type === "number" ? unscale(input) : input.value === "true";
       // An empty field counts as a change so that saving reports it as missing.
       if (input.value === "" || value !== data[input.name]) changed.set(input.name, value);
     }
