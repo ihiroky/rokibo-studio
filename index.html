@@ -25,6 +25,7 @@
           <a href="#behaviors">キー操作</a>
           <a href="#combos">マクロとコンボ</a>
           <a href="#trackball">トラックボール</a>
+          <a href="#touchpad">タッチパッド</a>
           <a href="#display">ディスプレイ</a>
           <a href="#connection">その他</a>
         </nav>
@@ -276,6 +277,111 @@
         </div>
       </section>
 
+      <section id="touchpad" aria-labelledby="page-title" hidden>
+        <p id="touchpad-status" class="feedback" role="status">接続すると、タッチパッドの設定を表示します。</p>
+        <form id="touchpad-settings" hidden>
+          <p class="hint">USB 接続中に、タッチパッド操作のキーを押しながらボールを転がしたときの動きです。設定は接続中の機器（右側またはドングル）に保存します。</p>
+          <fieldset id="touchpad-controls" class="settings-grid" disabled>
+            <section class="card" aria-labelledby="touchpad-speed-heading">
+              <h2 id="touchpad-speed-heading">感度</h2>
+              <div class="behavior-field">
+                <label for="touchpad-scroll-scale-percent">スクロールの感度（%）</label>
+                <input id="touchpad-scroll-scale-percent" name="scroll_scale_percent" type="number" min="1" max="10000" step="1" required aria-describedby="touchpad-scroll-scale-percent-hint">
+                <p class="hint" id="touchpad-scroll-scale-percent-hint">大きいほど速くスクロールします。</p>
+              </div>
+              <div class="behavior-field">
+                <label for="touchpad-swipe-scale-percent">スワイプの感度（%）</label>
+                <input id="touchpad-swipe-scale-percent" name="swipe_scale_percent" type="number" min="1" max="10000" step="1" required aria-describedby="touchpad-swipe-scale-percent-hint">
+                <p class="hint" id="touchpad-swipe-scale-percent-hint">3本指と4本指のスワイプの速さ。大きいほど、少ないボールの動きで指が大きく動きます。</p>
+              </div>
+              <div class="behavior-field">
+                <label for="touchpad-zoom-counts">ズームに必要なボールの移動量</label>
+                <input id="touchpad-zoom-counts" name="zoom_counts" type="number" min="50" max="20000" step="1" required aria-describedby="touchpad-zoom-counts-hint">
+                <p class="hint" id="touchpad-zoom-counts-hint">2倍に拡大、または半分に縮小するまでの移動量。<strong>小さいほど</strong>速くズームします。</p>
+              </div>
+            </section>
+            <section class="card" aria-labelledby="touchpad-direction-heading">
+              <h2 id="touchpad-direction-heading">向き</h2>
+              <div class="behavior-field">
+                <label class="combo-toggle"><input name="invert_x" type="checkbox" aria-describedby="touchpad-invert-x-hint"> 左右を反転する</label>
+                <p class="hint" id="touchpad-invert-x-hint">スクロールとスワイプで、ボールを右に転がすと指が左に動きます。</p>
+              </div>
+              <div class="behavior-field">
+                <label class="combo-toggle"><input name="invert_y" type="checkbox" aria-describedby="touchpad-invert-y-hint"> 上下を反転する</label>
+                <p class="hint" id="touchpad-invert-y-hint">スクロールとスワイプで、ボールを下に転がすと指が上に動きます。</p>
+              </div>
+              <div class="behavior-field">
+                <label class="combo-toggle"><input name="invert_zoom" type="checkbox" aria-describedby="touchpad-invert-zoom-hint"> ズームを反転する</label>
+                <p class="hint" id="touchpad-invert-zoom-hint">ボールを上ではなく下に転がすと拡大します。</p>
+              </div>
+            </section>
+            <section class="card touchpad-details" aria-labelledby="touchpad-details-heading">
+              <h2 id="touchpad-details-heading">詳細設定</h2>
+              <details class="combo-global">
+                <summary>触れ始めと離した後</summary>
+                <div class="behavior-field">
+                  <label for="touchpad-start-threshold">動き始めのしきい値（0.01 mm）</label>
+                  <input id="touchpad-start-threshold" name="start_threshold" type="number" min="0" max="10000" step="1" required aria-describedby="touchpad-start-threshold-hint">
+                  <p class="hint" id="touchpad-start-threshold-hint">指がこの距離を動くまで、触れたことにしません。スワイプでは 100 未満にしても 100 として扱います。</p>
+                </div>
+                <div class="behavior-field">
+                  <label for="touchpad-min-contact-ms">最短の接触時間（ms）</label>
+                  <input id="touchpad-min-contact-ms" name="min_contact_ms" type="number" min="0" max="10000" step="1" required aria-describedby="touchpad-min-contact-ms-hint">
+                  <p class="hint" id="touchpad-min-contact-ms-hint">ほとんど動かさなかったとき、指を触れたままにする時間。短い操作が右クリックになる場合は大きくします。</p>
+                </div>
+                <div class="behavior-field">
+                  <label for="touchpad-settle-ms">離した後に静止を待つ時間（ms）</label>
+                  <input id="touchpad-settle-ms" name="settle_ms" type="number" min="0" max="10000" step="1" required aria-describedby="touchpad-settle-ms-hint">
+                  <p class="hint" id="touchpad-settle-ms-hint">キーを離した後、ボールがこの時間止まるまでカーソルを動かしません。離した直後にカーソルが飛ぶ場合は大きくします。</p>
+                </div>
+                <div class="behavior-field">
+                  <label for="touchpad-settle-max-ms">静止を待つ時間の上限（ms）</label>
+                  <input id="touchpad-settle-max-ms" name="settle_max_ms" type="number" min="0" max="60000" step="1" required aria-describedby="touchpad-settle-max-ms-hint">
+                  <p class="hint" id="touchpad-settle-max-ms-hint">ボールが止まらなくても、この時間が過ぎるとカーソルを動かします。</p>
+                </div>
+              </details>
+              <details class="combo-global">
+                <summary>慣性</summary>
+                <div class="behavior-field">
+                  <label for="touchpad-coast-speed">慣性が始まる速さ（mm/s）</label>
+                  <input id="touchpad-coast-speed" name="coast_speed" type="number" min="0" max="2000" step="1" required aria-describedby="touchpad-coast-speed-hint">
+                  <p class="hint" id="touchpad-coast-speed-hint">指がこの速さ以上で動いてから減速すると、指を離して慣性に移ります。始まりにくい場合は小さくします。0 にすると、キーを離すか端に届くまで指を離しません。</p>
+                </div>
+                <div class="behavior-field">
+                  <label for="touchpad-coast-drop-percent">減速とみなす割合（%）</label>
+                  <input id="touchpad-coast-drop-percent" name="coast_drop_percent" type="number" min="0" max="100" step="1" required aria-describedby="touchpad-coast-drop-percent-hint">
+                  <p class="hint" id="touchpad-coast-drop-percent-hint">最高速度のこの割合を下回ると、減速したとみなします。大きくすると慣性が始まりやすくなります。</p>
+                </div>
+                <div class="behavior-field">
+                  <label for="touchpad-coast-boost-percent">慣性の強さ（%）</label>
+                  <input id="touchpad-coast-boost-percent" name="coast_boost_percent" type="number" min="0" max="1000" step="1" required aria-describedby="touchpad-coast-boost-percent-hint">
+                  <p class="hint" id="touchpad-coast-boost-percent-hint">指を離すときの速さを、ボールの最高速度に対する割合で指定します。大きいほど慣性が長く続きます。</p>
+                </div>
+                <div class="behavior-field">
+                  <label for="touchpad-coast-stop">動かし直したとみなす移動量（0.01 mm）</label>
+                  <input id="touchpad-coast-stop" name="coast_stop" type="number" min="0" max="10000" step="1" required aria-describedby="touchpad-coast-stop-hint">
+                  <p class="hint" id="touchpad-coast-stop-hint">約0.1秒間にこの距離を超えて動くと、操作を再開したとみなします。慣性が勝手に止まる場合は大きくします。</p>
+                </div>
+                <div class="behavior-field">
+                  <label for="touchpad-coast-ms">慣性スクロールを止めるまでの時間（ms）</label>
+                  <input id="touchpad-coast-ms" name="coast_ms" type="number" min="0" max="60000" step="1" required aria-describedby="touchpad-coast-ms-hint">
+                  <p class="hint" id="touchpad-coast-ms-hint">0 にすると PC に任せます。慣性が長すぎる場合に、900 などを指定します。</p>
+                </div>
+                <div class="behavior-field">
+                  <label for="touchpad-inertia-ms">慣性が続くとみなす時間（ms）</label>
+                  <input id="touchpad-inertia-ms" name="inertia_ms" type="number" min="0" max="60000" step="1" required aria-describedby="touchpad-inertia-ms-hint">
+                  <p class="hint" id="touchpad-inertia-ms-hint">指を離してからこの時間内にスクロールかズームのキーを押すと、慣性を止めます。</p>
+                </div>
+              </details>
+            </section>
+          </fieldset>
+          <div class="actions">
+            <button id="touchpad-reload" class="secondary" type="button">読み直す</button>
+            <button id="touchpad-save" class="primary" type="submit" disabled>保存</button>
+          </div>
+        </form>
+      </section>
+
       <section id="display" aria-labelledby="page-title" hidden>
         <p id="display-status" class="feedback" role="status">接続すると、ディスプレイの設定を表示します。</p>
         <form id="display-settings" hidden>
@@ -298,8 +404,8 @@
               <div class="behavior-field">
                 <label for="display-layout">キー表示の配列</label>
                 <select id="display-layout" name="layout_us" aria-describedby="display-layout-hint">
-                  <option value="jis">日本語 (JIS)</option>
-                  <option value="us">英語 (US)</option>
+                  <option value="false">日本語 (JIS)</option>
+                  <option value="true">英語 (US)</option>
                 </select>
                 <p class="hint" id="display-layout-hint">画面に出す文字だけが変わります。ドングルの KEY1 の長押しでも切り替えられます。</p>
               </div>
@@ -343,7 +449,7 @@
         </section>
         <section class="card reset-card" aria-labelledby="reset-heading">
           <h2 id="reset-heading">設定の初期化</h2>
-          <p class="hint" id="reset-hint">キーマップ、キー動作、マクロ、コンボ、トラックボール、ディスプレイの設定をすべて消去し、ファームウェアの初期値に戻します。Bluetooth のペアリング、プロファイル名、入力の出力優先順位は残ります。ドングルを使う場合は、左右を接続してから実行してください。</p>
+          <p class="hint" id="reset-hint">キーマップ、キー動作、マクロ、コンボ、トラックボール、タッチパッド、ディスプレイの設定をすべて消去し、ファームウェアの初期値に戻します。Bluetooth のペアリング、プロファイル名、入力の出力優先順位は残ります。ドングルを使う場合は、左右を接続してから実行してください。</p>
           <button id="reset-settings" class="secondary danger" type="button" aria-describedby="reset-hint" disabled>すべての設定を初期化</button>
         </section>
       </section>

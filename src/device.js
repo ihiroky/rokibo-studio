@@ -16,6 +16,7 @@ const runtimeCombo = "cormoran__runtime_combo";
 const runtimeMacro = "cormoran__runtime_macro";
 const trackball = "rokibo__trackball";
 const display = "rokibo__display";
+const touchpad = "ihiroky__virtual_touchpad";
 const customSettings = "cormoran_custom_settings";
 const sensor = "cormoran__pmw3610";
 const allSources = 0xffffffff;
@@ -30,6 +31,11 @@ export const sensorFields = [
 // Missing from firmware with an older sensor driver.
 export const optionalSensorFields = ["force_awake"];
 const displayFields = ["auto_off_seconds", "logo_ms", "battery_good", "battery_low", "layout_us"];
+const touchpadFields = [
+  "scroll_scale_percent", "swipe_scale_percent", "zoom_counts", "invert_x", "invert_y", "invert_zoom",
+  "start_threshold", "min_contact_ms", "settle_ms", "settle_max_ms",
+  "coast_speed", "coast_drop_percent", "coast_boost_percent", "coast_stop", "coast_ms", "inertia_ms",
+];
 // A relayed list arrives item by item. After this pause, the rest is considered lost.
 const listPause = 1000;
 // Deleting every stored record from flash may take longer than an ordinary request.
@@ -116,10 +122,31 @@ export class RokiboDevice {
     return this.#subsystems.has(display);
   }
 
-  async readDisplaySettings() {
-    const namespace = this.#subsystems.get(display);
+  get supportsTouchpadSettings() {
+    return this.#subsystems.has(touchpad);
+  }
+
+  readDisplaySettings() {
+    return this.#readLocalSettings(display, displayFields);
+  }
+
+  saveDisplaySettings(changes) {
+    return this.#saveLocalSettings(display, changes);
+  }
+
+  readTouchpadSettings() {
+    return this.#readLocalSettings(touchpad, touchpadFields);
+  }
+
+  saveTouchpadSettings(changes) {
+    return this.#saveLocalSettings(touchpad, changes);
+  }
+
+  // Settings of the connected part itself, not of a split half behind it.
+  async #readLocalSettings(name, keys) {
+    const namespace = this.#subsystems.get(name);
     const values = {};
-    for (const key of displayFields) {
+    for (const key of keys) {
       const reference = [...uint(1, namespace), ...string(2, key)];
       const response = await this.#call(customSettings, 2, 3, message(1, reference));
       values[key] = parseSetting(nested(response, 1)).value;
@@ -127,8 +154,8 @@ export class RokiboDevice {
     return values;
   }
 
-  async saveDisplaySettings(changes) {
-    const namespace = this.#subsystems.get(display);
+  async #saveLocalSettings(name, changes) {
+    const namespace = this.#subsystems.get(name);
     for (const [key, value] of changes) await this.#writeSetting({ namespace, key, source: 0 }, value);
   }
 
