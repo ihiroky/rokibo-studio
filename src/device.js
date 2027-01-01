@@ -3,6 +3,7 @@ import { StudioSerial } from "./serial.js";
 import { readCombos, saveCombos } from "./combo-rpc.js";
 import { readBehaviors, saveBehaviors, subsystem as runtimeBehaviors } from "./behavior-rpc.js";
 import { readMacros, saveMacros } from "./macro-rpc.js";
+import { display, readLocalSettings, saveLocalSettings, touchpad } from "./local-settings-rpc.js";
 import { readSensor, saveSensor, sensorFields, subsystem as sensor } from "./sensor-rpc.js";
 import { conflict, invalidArgument, locked, outdatedFirmware, stateUnknown, storageFailed, unsavedChanges } from "./error-codes.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
@@ -17,16 +18,7 @@ const bluetooth = "cormoran_ble";
 const runtimeCombo = "cormoran__runtime_combo";
 const runtimeMacro = "cormoran__runtime_macro";
 const trackball = "rokibo__trackball";
-const display = "rokibo__display";
-const touchpad = "ihiroky__virtual_touchpad";
-const customSettings = "cormoran_custom_settings";
 const trackballFields = ["mouse", "scrollLayers", "scroll"];
-const displayFields = ["auto_off_seconds", "logo_ms", "battery_good", "battery_low", "layout_us"];
-const touchpadFields = [
-  "scroll_scale_percent", "swipe_scale_percent", "zoom_counts", "invert_x", "invert_y", "invert_zoom",
-  "start_threshold", "min_contact_ms", "settle_ms", "settle_max_ms",
-  "coast_speed", "coast_drop_percent", "coast_boost_percent", "coast_stop", "coast_ms", "inertia_ms",
-];
 // Deleting every stored record from flash may take longer than an ordinary request.
 const resetTimeout = 30000;
 
@@ -123,44 +115,36 @@ export class RokiboDevice {
   }
 
   get supportsDisplaySettings() {
-    return this.#subsystems.has(display);
+    return this.#subsystems.has(display.subsystem);
   }
 
   get supportsTouchpadSettings() {
-    return this.#subsystems.has(touchpad);
+    return this.#subsystems.has(touchpad.subsystem);
   }
 
   readDisplaySettings() {
-    return this.#readLocalSettings(display, displayFields);
+    return this.#readLocalSettings(display);
   }
 
-  saveDisplaySettings(changes) {
-    return this.#saveLocalSettings(display, changes);
+  // `confirmDiscard` decides whether to drop changes another client left unsaved on the device.
+  saveDisplaySettings(...args) {
+    return this.#saveLocalSettings(display, ...args);
   }
 
   readTouchpadSettings() {
-    return this.#readLocalSettings(touchpad, touchpadFields);
+    return this.#readLocalSettings(touchpad);
   }
 
-  saveTouchpadSettings(changes) {
-    return this.#saveLocalSettings(touchpad, changes);
+  saveTouchpadSettings(...args) {
+    return this.#saveLocalSettings(touchpad, ...args);
   }
 
-  // Settings of the connected part itself, not of a split half behind it.
-  async #readLocalSettings(name, keys) {
-    const namespace = this.#subsystems.get(name);
-    const values = {};
-    for (const key of keys) {
-      const reference = [...uint(1, namespace), ...string(2, key)];
-      const response = await this.#call(customSettings, 2, 3, message(1, reference));
-      values[key] = settingValue(nested(response, 1));
-    }
-    return values;
+  #readLocalSettings(type) {
+    return readLocalSettings((...args) => this.#call(type.subsystem, ...args), type);
   }
 
-  async #saveLocalSettings(name, changes) {
-    const namespace = this.#subsystems.get(name);
-    for (const [key, value] of changes) await this.#writeSetting({ namespace, key, source: 0 }, value);
+  #saveLocalSettings(type, before, changes, confirmDiscard = () => false) {
+    return saveLocalSettings((...args) => this.#call(type.subsystem, ...args), type, before, changes, confirmDiscard);
   }
 
   get supportsCombos() {
@@ -437,14 +421,6 @@ export class RokiboDevice {
     return { layers, sensor: sensor.values, sensorState: sensor, ...info };
   }
 
-  async #writeSetting(setting, value) {
-    const reference = [...uint(1, setting.namespace), ...string(2, setting.key), ...uint(3, setting.source)];
-    const encoded = typeof value === "boolean" ? uint(3, value ? 1 : 0) : uint(2, value);
-    await this.#call(customSettings, 3, 2, [
-      ...message(1, reference), ...message(2, encoded), ...uint(3, 1),
-    ]);
-  }
-
   // `confirmDiscard` gets "sensor" or "trackball" and decides whether to drop changes of that kind
   // that another client left unsaved on the device.
   async save(snapshot, changes, confirmDiscard = () => false) {
@@ -477,13 +453,6 @@ function parseParameter(entry) {
   if (fields.has(5)) return { kind: "hid", name };
   if (fields.has(6)) return { kind: "layer", name };
   return { kind: "nil", name };
-}
-
-function settingValue(setting) {
-  const encoded = nested(setting, 9);
-  const value = encoded.has(3) ? first(encoded, 3) === 1 : first(encoded, 2);
-  if (value === undefined) throw new Error("設定値を読み取れませんでした。");
-  return value;
 }
 
 export function toFraction(value) {

@@ -70,7 +70,7 @@ export class StudioSerial {
 
       if (response.has(2)) {
         const error = first(nested(response, 2), 2, 0);
-        pending.reject(new Error(errorMessages[error] ?? errorMessages[0]));
+        pending.reject(Object.assign(new Error(errorMessages[error] ?? errorMessages[0]), { refused: error === 0 }));
       } else if (response.has(pending.subsystem)) {
         pending.resolve(nested(response, pending.subsystem));
       } else {
@@ -104,7 +104,9 @@ export class StudioSerial {
     let timer;
     const result = new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, subsystem });
-      timer = setTimeout(() => reject(new Error("機器からの応答がタイムアウトしました。")), timeout);
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error("機器からの応答がタイムアウトしました。"), { timedOut: true }));
+      }, timeout);
     });
 
     try {

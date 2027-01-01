@@ -529,10 +529,14 @@ function demoDevice(connectionSettings = structuredClone(demoConnection)) {
     supportsMacros: true,
     supportsDisplaySettings: true,
     supportsTouchpadSettings: true,
-    async readDisplaySettings() { return { ...displaySettings }; },
-    async saveDisplaySettings(changes) { Object.assign(displaySettings, Object.fromEntries(changes)); },
-    async readTouchpadSettings() { return { ...touchpadSettings }; },
-    async saveTouchpadSettings(changes) { Object.assign(touchpadSettings, Object.fromEntries(changes)); },
+    async readDisplaySettings() { return { values: { ...displaySettings } }; },
+    async saveDisplaySettings(_before, changes) {
+      return { values: { ...Object.assign(displaySettings, Object.fromEntries(changes)) } };
+    },
+    async readTouchpadSettings() { return { values: { ...touchpadSettings } }; },
+    async saveTouchpadSettings(_before, changes) {
+      return { values: { ...Object.assign(touchpadSettings, Object.fromEntries(changes)) } };
+    },
     async readBehaviorSettings() { return structuredClone(behaviorSettings); },
     async saveBehaviorSettings(_original, draft) {
       behaviorSettings = draft.map((entry) => {

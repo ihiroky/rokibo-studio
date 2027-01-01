@@ -19,6 +19,12 @@ const bluetooth = 21;
 const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
+const displayFields = ["auto_off_seconds", "logo_ms", "battery_low", "battery_good", "layout_us"];
+const touchpadFields = [
+  "scroll_scale_percent", "swipe_scale_percent", "zoom_counts", "start_threshold", "min_contact_ms",
+  "settle_ms", "settle_max_ms", "coast_speed", "coast_drop_percent", "coast_boost_percent", "coast_stop",
+  "coast_ms", "inertia_ms", "invert_x", "invert_y", "invert_zoom",
+];
 
 function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, failScrollLayerRead = false, connection = false, comboHandler, behaviorHandler, macroHandler, sensorOptions = {}, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
@@ -37,7 +43,8 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
     { name: "mouse", multiplier: 1, divisor: 1 },
     { name: "scroll", multiplier: 1, divisor: 1 },
   ];
-  const localValues = new Map([[display, displayValues], [touchpad, touchpadValues]]);
+  // For the display and the touchpad. Like the firmware, number the fields as in their .proto files.
+  const local = { api: true, staged: undefined, error: 0, lost: undefined };
   const persisted = [];
   const resets = [];
   let baseName = "Base";
@@ -131,22 +138,43 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
 
     if (index === sensor) return sensorRequest(data);
 
-    assert.equal(index, settings);
-    if (data.has(2)) {
-      const reference = nested(nested(data, 2), 1);
-      const index = first(reference, 1);
-      const value = localValues.get(index)[text(reference, 2)];
-      if (value === undefined) return message(1, string(1, "Setting not found"));
-      const encoded = typeof value === "boolean" ? uint(3, Number(value)) : uint(2, value);
-      return message(3, message(1, [...uint(1, index), ...string(2, text(reference, 2)), ...message(9, encoded)]));
+    assert.ok(index === display || index === touchpad);
+    return localRequest(index === display ? [displayValues, displayFields] : [touchpadValues, touchpadFields], data);
+  }
+
+  // rokibo__display and ihiroky__virtual_touchpad: GetSettings 1, Apply 2, Discard 3.
+  // Returns null to refuse the request and undefined if the answer gets lost.
+  function localRequest([values, fields], data) {
+    if (!local.api) return null;
+    const error = (code) => message(1, [...string(1, "device error"), ...uint(2, code)]);
+    const current = { ...values, ...local.staged };
+    const revision = 1 + fields.reduce((sum, field) => (sum * 31 + Number(current[field])) % 0xffffffff, 7);
+    if (data.has(3)) {
+      local.staged = undefined;
+      persisted.push("discard local");
+      return localRequest([values, fields], new Map([[1, []]]));
     }
-    const write = nested(data, 3);
-    assert.equal(first(write, 3), 1);
-    const reference = nested(write, 1);
-    const values = localValues.get(first(reference, 1));
-    const value = nested(write, 2);
-    values[text(reference, 2)] = value.has(3) ? first(value, 3) === 1 : first(value, 2);
-    return message(2, uint(1, 1));
+    if (data.has(2)) {
+      const request = nested(data, 2);
+      if (local.staged) return error(4);
+      if (first(request, 1) !== revision) return error(3);
+      if (local.error) return error(local.error);
+      const given = nested(request, 2);
+      if (local.lost !== "request") {
+        fields.forEach((field, index) => {
+          if (!given.has(index + 1)) return;
+          const value = first(given, index + 1);
+          values[field] = typeof values[field] === "boolean" ? value === 1 : value;
+        });
+        persisted.push("local");
+      }
+      if (local.lost) return undefined;
+      return localRequest([values, fields], new Map([[1, []]]));
+    }
+    const encoded = fields.flatMap((field, index) => uint(index + 1, Number(current[field])));
+    return message(2, [
+      ...uint(1, 1), ...message(2, encoded), ...message(3, encoded), ...uint(4, Number(Boolean(local.staged))), ...uint(5, revision),
+    ]);
   }
 
   // zmk-driver-pmw3610-with-custom-studio-rpc: GetInfo 1, GetSettings 8, Apply 9, Discard 10.
@@ -279,7 +307,9 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
     }
     const call = nested(request, 2);
     const index = first(call, 1);
-    reply(custom, message(2, customBody(index, readRequest(index, nested(call, 2)))));
+    const answer = readRequest(index, nested(call, 2));
+    if (answer === null) reply(2, uint(2, 0));
+    else if (answer !== undefined) reply(custom, message(2, customBody(index, answer)));
   });
 
   return {
@@ -288,6 +318,7 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
     persisted,
     resets,
     sensorHalf,
+    local,
     async open() {},
     async close() {},
   };
@@ -554,14 +585,16 @@ test("drops unsaved sensor changes only after confirmation", async () => {
 
 test("reads and saves the display settings of an IPS dongle", async () => {
   const displayValues = { auto_off_seconds: 15, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: false };
-  const device = await RokiboDevice.open(mockPort({ displayValues }), () => {});
+  const port = mockPort({ displayValues });
+  const device = await RokiboDevice.open(port, () => {});
   try {
     assert.equal(device.supportsDisplaySettings, true);
-    assert.deepEqual(await device.readDisplaySettings(), displayValues);
-    await device.saveDisplaySettings(new Map([["auto_off_seconds", 0], ["layout_us", true]]));
-    assert.deepEqual(await device.readDisplaySettings(), {
-      auto_off_seconds: 0, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: true,
-    });
+    const initial = await device.readDisplaySettings();
+    assert.deepEqual(initial.values, displayValues);
+    const saved = await device.saveDisplaySettings(initial, new Map([["auto_off_seconds", 0], ["layout_us", true]]));
+    assert.deepEqual(saved, await device.readDisplaySettings());
+    assert.deepEqual(saved.values, { auto_off_seconds: 0, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: true });
+    assert.deepEqual(port.persisted, ["local"]);
   } finally {
     await device.close();
   }
@@ -582,10 +615,11 @@ test("reads and saves the virtual touchpad settings", async () => {
   const device = await RokiboDevice.open(mockPort({ touchpadValues }), () => {});
   try {
     assert.equal(device.supportsTouchpadSettings, true);
-    assert.deepEqual(await device.readTouchpadSettings(), initial);
+    const before = await device.readTouchpadSettings();
+    assert.deepEqual(before.values, initial);
     const changes = { scroll_scale_percent: 300, swipe_scale_percent: 900, zoom_counts: 1200, invert_x: false, coast_speed: 0, coast_ms: 900 };
-    await device.saveTouchpadSettings(new Map(Object.entries(changes)));
-    assert.deepEqual(await device.readTouchpadSettings(), { ...initial, ...changes });
+    await device.saveTouchpadSettings(before, new Map(Object.entries(changes)));
+    assert.deepEqual((await device.readTouchpadSettings()).values, { ...initial, ...changes });
   } finally {
     await device.close();
   }
@@ -593,6 +627,45 @@ test("reads and saves the virtual touchpad settings", async () => {
   const plain = await RokiboDevice.open(mockPort(), () => {});
   assert.equal(plain.supportsTouchpadSettings, false);
   await plain.close();
+});
+
+test("explains why display settings were not saved", async () => {
+  const displayValues = { auto_off_seconds: 15, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: false };
+  const port = mockPort({ displayValues });
+  port.requestTimeout = 50;
+  const device = await RokiboDevice.open(port, () => {});
+  const change = new Map([["logo_ms", 500]]);
+  try {
+    const initial = await device.readDisplaySettings();
+    for (const [code, expected] of [[1, /アンロック/], [2, /受け付けません/], [6, /保存に失敗しました/], [7, /一部の設定/]]) {
+      port.local.error = code;
+      await assert.rejects(device.saveDisplaySettings(initial, change), expected);
+    }
+    port.local.error = 0;
+
+    // Another client left a change unsaved.
+    port.local.staged = { auto_off_seconds: 99 };
+    await assert.rejects(device.saveDisplaySettings(initial, change), /未保存の変更/);
+    assert.deepEqual(port.persisted, []);
+    const saved = await device.saveDisplaySettings(await device.readDisplaySettings(), change, () => true);
+    assert.deepEqual(port.persisted, ["discard local", "local"]);
+    assert.equal(saved.values.auto_off_seconds, 15);
+    assert.equal(saved.values.logo_ms, 500);
+
+    await assert.rejects(device.saveDisplaySettings(initial, change), /読み直して/);
+
+    // The answer gets lost after or before the device stores the change.
+    port.local.lost = "answer";
+    assert.equal((await device.saveDisplaySettings(saved, new Map([["logo_ms", 600]]))).values.logo_ms, 600);
+    port.local.lost = "request";
+    const latest = await device.readDisplaySettings();
+    await assert.rejects(device.saveDisplaySettings(latest, new Map([["logo_ms", 700]])), /保存できませんでした/);
+
+    port.local.api = false;
+    await assert.rejects(device.readDisplaySettings(), /新しいファームウェア/);
+  } finally {
+    await device.close();
+  }
 });
 
 test("resets stored settings, then makes the modules load the defaults", async () => {
