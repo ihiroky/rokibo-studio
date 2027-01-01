@@ -3,6 +3,7 @@ import test from "node:test";
 import { RokiboDevice } from "../src/device.js";
 import { decode, first, message, nested, repeatedUint, sint, string, text, uint, zigzag } from "../src/protobuf.js";
 import { frame, frameDecoder } from "../src/serial.js";
+import { isUnreachable } from "../src/sensor-rpc.js";
 import { decodeBehavior, encodeRules } from "../src/behavior-rpc.js";
 import { bindingLabel } from "../src/keycodes.js";
 import { applyMacros, applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorKeys } from "../src/behavior-catalog.js";
@@ -19,14 +20,17 @@ const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
 
-function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, failScrollLayerRead = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
+function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, failScrollLayerRead = false, connection = false, comboHandler, behaviorHandler, macroHandler, sensorOptions = {}, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
   const sensorValues = {
     cpi: 600, report_interval_min_ms: 8,
     run_downshift_ms: 128, rest1_downshift_ms: 5000, rest2_downshift_ms: 17000,
     rest1_sample_ms: 40, rest2_sample_ms: 100, rest3_sample_ms: 500,
-    ...(forceAwake && { force_awake: false }),
+    force_awake: false,
   };
+  // `source` 0 is a right half on USB, without a dongle.
+  const sensorHalf = { source: 2, connected: true, api: 1, ...sensorOptions };
+  let relayed = 40;
   let mask = 64;
   let revision = 0xfffffff0;
   const processors = [
@@ -51,9 +55,6 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
   };
   const customBody = (index, payload) => [...uint(1, index), ...message(2, payload)];
   const notify = (index, payload) => send(message(2, message(custom, message(1, customBody(index, payload)))));
-  const setting = (index, key, value, source) => [
-    ...uint(1, index), ...string(2, key), ...message(9, typeof value === "boolean" ? uint(3, Number(value)) : uint(2, value)), ...uint(10, source),
-  ];
 
   function readRequest(index, data) {
     if (index === comboSubsystem) return comboHandler(data);
@@ -128,22 +129,9 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
       return failDiscard ? message(1, string(1, "discard failed")) : message(22);
     }
 
+    if (index === sensor) return sensorRequest(data);
+
     assert.equal(index, settings);
-    if (data.has(1)) {
-      const scope = nested(nested(data, 1), 1);
-      assert.equal(first(scope, 1), sensor);
-      assert.equal(first(scope, 4), 0xffffffff);
-      const prefix = scope.has(3) ? text(scope, 3) : "";
-      if (silentSensor()) return message(2);
-      for (const [field, value] of Object.entries(sensorValues)) {
-        const key = `${field}@right`;
-        if (!key.startsWith(prefix) || (!prefix && dropFromList.includes(field))) continue;
-        notify(settings, message(1, message(2, setting(sensor, key, value, 2))));
-      }
-      // An older driver also lists settings that Studio does not edit.
-      if (!prefix) notify(settings, message(1, message(2, setting(sensor, "smart_algorithm@right", 1, 2))));
-      return message(2, uint(1, 1));
-    }
     if (data.has(2)) {
       const reference = nested(nested(data, 2), 1);
       const index = first(reference, 1);
@@ -156,21 +144,61 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
     assert.equal(first(write, 3), 1);
     const reference = nested(write, 1);
     const values = localValues.get(first(reference, 1));
-    if (values) {
-      const value = nested(write, 2);
-      values[text(reference, 2)] = value.has(3) ? first(value, 3) === 1 : first(value, 2);
-      return message(2, uint(1, 1));
-    }
-    assert.equal(first(reference, 1), sensor);
-    assert.equal(first(reference, 3), 2);
-    const [field] = text(reference, 2).split("@");
-    if (rejectWrites.includes(field)) return message(2);
     const value = nested(write, 2);
-    // The firmware rejects a value of another type.
-    assert.equal(value.has(3), typeof sensorValues[field] === "boolean");
-    sensorValues[field] = value.has(3) ? first(value, 3) === 1 : first(value, 2);
-    persisted.push(field);
-    return message(2);
+    values[text(reference, 2)] = value.has(3) ? first(value, 3) === 1 : first(value, 2);
+    return message(2, uint(1, 1));
+  }
+
+  // zmk-driver-pmw3610-with-custom-studio-rpc: GetInfo 1, GetSettings 8, Apply 9, Discard 10.
+  function sensorRequest(data) {
+    const { source, connected, api } = sensorHalf;
+    const all = data.has(1);
+    const body = data.values().next().value[0];
+    assert.equal(first(decode(body), 1), all ? 0xffffffff : source);
+    if (!source) return sensorAnswer(data);
+    if (!connected && !all) return message(1, [...string(1, "not connected"), ...uint(2, 8)]);
+    const id = connected ? ++relayed : 0;
+    const answer = connected && sensorAnswer(data);
+    // The answer to another client, and then ours, before the dongle's own response.
+    if (answer) for (const request of [id + 100, id]) {
+      notify(sensor, message(2, [...uint(1, source), ...uint(2, request), ...message(3, answer)]));
+    }
+    return all ? message(2, id ? uint(2, id) : []) : message(9, uint(1, id));
+  }
+
+  function sensorAnswer(data) {
+    const fields = Object.keys(sensorValues);
+    const values = { ...sensorValues, ...sensorHalf.staged };
+    const revision = 1 + fields.reduce((sum, field) => (sum * 31 + Number(values[field])) % 0xffffffff, 7);
+    const encode = (source) => fields.flatMap((field, index) => uint(index + 1, Number(source[field])));
+    const error = (code) => message(1, [...string(1, "device error"), ...uint(2, code)]);
+    if (data.has(1)) return message(2, [...message(1, uint(6, 3)), ...uint(3, sensorHalf.api)]);
+    if (sensorHalf.silent) return undefined;
+    if (data.has(10)) {
+      delete sensorHalf.staged;
+      persisted.push("discard sensor");
+      return sensorAnswer(new Map([[8, []]]));
+    }
+    if (data.has(9)) {
+      const request = nested(data, 9);
+      assert.equal(first(request, 2), 3);
+      if (sensorHalf.staged) return error(4);
+      if (first(request, 3) !== revision) return error(3);
+      if (sensorHalf.error) return error(sensorHalf.error);
+      const given = nested(request, 4);
+      if (sensorHalf.lost !== "request") {
+        fields.forEach((field, index) => {
+          if (given.has(index + 1)) sensorValues[field] = field === "force_awake" ? first(given, 9) === 1 : first(given, index + 1);
+        });
+        persisted.push("sensor");
+      }
+      if (sensorHalf.lost) return undefined;
+      return sensorAnswer(new Map([[8, []]]));
+    }
+    return message(10, [
+      ...uint(1, 3), ...string(2, "right"), ...message(3, encode(values)), ...message(4, encode(values)),
+      ...uint(5, Number(Boolean(sensorHalf.staged))), ...uint(6, revision),
+    ]);
   }
 
   const receive = frameDecoder((bytes) => {
@@ -259,6 +287,7 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
     writable: new WritableStream({ write: receive }),
     persisted,
     resets,
+    sensorHalf,
     async open() {},
     async close() {},
   };
@@ -312,7 +341,7 @@ test("discovers subsystem indices and stores the trackball settings in one reque
       ["cpi", 800], ["mouse", 1.25], ["scrollLayers", 0], ["scroll", 0.75],
     ]));
     assert.deepEqual([...result], [["cpi", null], ["mouse", null], ["scrollLayers", null], ["scroll", null]]);
-    assert.deepEqual(port.persisted, ["cpi", "apply"]);
+    assert.deepEqual(port.persisted, ["sensor", "apply"]);
 
     const actual = await device.read();
     assert.equal(actual.sensor.get("cpi").value, 800);
@@ -339,7 +368,7 @@ test("reports one Apply error for every changed trackball field", async () => {
       assert.equal(result.get("cpi"), null);
       assert.match(result.get("mouse"), expected);
       assert.equal(result.get("scrollLayers"), result.get("mouse"));
-      assert.deepEqual(port.persisted, ["cpi"]);
+      assert.deepEqual(port.persisted, ["sensor"]);
     } finally {
       await device.close();
     }
@@ -394,81 +423,130 @@ test("keeps the sensor settings usable when the trackball settings cannot be rea
       assert.equal(data.processors.size, 0);
       assert.equal(data.sensor.get("cpi").value, 600);
       assert.equal((await device.save(data, new Map([["cpi", 800]]))).get("cpi"), null);
-      assert.deepEqual(port.persisted, ["cpi"]);
+      assert.deepEqual(port.persisted, ["sensor"]);
     } finally {
       await device.close();
     }
   }
 });
 
-test("fetches sensor settings lost from the list, then saves them one at a time", async () => {
-  const port = mockPort({ dropFromList: ["rest2_sample_ms"], rejectWrites: ["rest3_sample_ms"] });
-  const device = await RokiboDevice.open(port, () => {});
-  try {
-    const initial = await device.read();
-    assert.equal(initial.sensor.size, 9);
-    assert.equal(initial.sensor.get("report_interval_min_ms").value, 8);
-    assert.equal(initial.sensor.get("rest2_sample_ms").value, 100);
-    const result = await device.save(initial, new Map([
-      ["report_interval_min_ms", 0], ["rest2_sample_ms", 200], ["rest3_sample_ms", 600],
-    ]));
-    assert.equal(result.get("report_interval_min_ms"), null);
-    assert.equal(result.get("rest2_sample_ms"), null);
-    assert.match(result.get("rest3_sample_ms"), /受け付けません/);
-    assert.deepEqual(port.persisted, ["report_interval_min_ms", "rest2_sample_ms"]);
-    assert.equal((await device.read()).sensor.get("report_interval_min_ms").value, 0);
-  } finally {
-    await device.close();
-  }
-});
-
-test("turns the sensor's RUN mode hold on and off", async () => {
-  const port = mockPort({ dropFromList: ["force_awake"] });
-  const device = await RokiboDevice.open(port, () => {});
-  try {
-    let data = await device.read();
-    assert.equal(data.sensor.get("force_awake").value, false);
-    for (const value of [true, false]) {
-      const result = await device.save(data, new Map([["force_awake", value]]));
-      assert.equal(result.get("force_awake"), null);
-      data = await device.read();
-      assert.equal(data.sensor.get("force_awake").value, value);
+test("stores all the changed sensor settings in one request, with or without a dongle", async () => {
+  for (const source of [0, 2]) {
+    const port = mockPort({ sensorOptions: { source } });
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      const initial = await device.read();
+      assert.equal(initial.sensor.size, 9);
+      assert.equal(initial.sensor.get("rest2_sample_ms").value, 100);
+      assert.equal(initial.sensor.get("force_awake").value, false);
+      const changes = new Map([["report_interval_min_ms", 0], ["rest2_sample_ms", 110], ["force_awake", true]]);
+      assert.deepEqual([...(await device.save(initial, changes)).values()], [null, null, null]);
+      assert.deepEqual(port.persisted, ["sensor"]);
+      const actual = await device.read();
+      for (const [field, { value }] of initial.sensor) {
+        assert.equal(actual.sensor.get(field).value, changes.get(field) ?? value, field);
+      }
+      await device.save(actual, new Map([["force_awake", false]]));
+      assert.equal((await device.read()).sensor.get("force_awake").value, false);
+    } finally {
+      await device.close();
     }
-    assert.deepEqual(port.persisted, ["force_awake", "force_awake"]);
-  } finally {
-    await device.close();
   }
 });
 
-test("reads the other sensor settings without a long wait when the driver has no RUN mode hold", async () => {
-  const device = await RokiboDevice.open(mockPort({ forceAwake: false }), () => {});
-  try {
-    const start = performance.now();
-    const data = await device.read();
-    assert.ok(performance.now() - start < 4000);
-    assert.equal(data.sensor.size, 8);
-    assert.equal(data.sensor.has("force_awake"), false);
-  } finally {
-    await device.close();
+test("explains why the sensor settings are unavailable", async () => {
+  for (const [sensorOptions, expected] of [
+    [{ connected: false }, /接続を確認/], [{ api: 0 }, /ファームウェアを更新/], [{ api: 0, source: 0 }, /ファームウェアを更新/],
+  ]) {
+    const device = await RokiboDevice.open(mockPort({ sensorOptions }), () => {});
+    try {
+      const data = await device.read();
+      assert.equal(data.sensor.size, 0);
+      assert.match(data.sensorState.error, expected);
+      assert.equal(data.processors.size, 2);
+    } finally {
+      await device.close();
+    }
   }
 });
 
-test("stops writing sensor settings once the sensor no longer answers", async () => {
-  let silent = false;
-  const port = mockPort({ silentSensor: () => silent });
+test("reports one error for every changed sensor field and still saves the trackball", async () => {
+  for (const [change, expected] of [
+    [{ error: 2 }, /受け付けません/], [{ error: 6 }, /元の値のまま/], [{ error: 7 }, /一部の設定だけ/], [{ connected: false }, /接続を確認/],
+  ]) {
+    const port = mockPort();
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      const initial = await device.read();
+      Object.assign(port.sensorHalf, change);
+      const result = await device.save(initial, new Map([["cpi", 800], ["force_awake", true], ["mouse", 2]]));
+      assert.match(result.get("cpi"), expected);
+      assert.equal(result.get("force_awake"), result.get("cpi"));
+      assert.equal(result.get("mouse"), null);
+      assert.deepEqual(port.persisted, ["apply"]);
+    } finally {
+      await device.close();
+    }
+  }
+});
+
+test("skips the sensor after a save that did not reach the right half", async () => {
+  const port = mockPort();
   port.requestTimeout = 50;
   const device = await RokiboDevice.open(port, () => {});
   try {
     const initial = await device.read();
-    silent = true;
-    const result = await device.save(initial, new Map([["cpi", 800], ["run_downshift_ms", 256], ["mouse", 2]]));
-    assert.match(result.get("cpi"), /取得できません/);
-    assert.match(result.get("run_downshift_ms"), /取得できません/);
-    assert.equal(result.get("mouse"), null);
-    assert.deepEqual(port.persisted, ["cpi", "apply"]);
-    const data = await device.read();
-    assert.equal(data.sensor.size, 0);
-    assert.equal(data.processors.size, 2);
+    for (const change of [{ connected: false }, { connected: true, silent: true }]) {
+      Object.assign(port.sensorHalf, change);
+      const error = (await device.save(initial, new Map([["cpi", 800]]))).get("cpi");
+      assert.ok(isUnreachable(error), error);
+      const data = await device.read(initial);
+      assert.equal(data.sensor.get("cpi").value, 600);
+      assert.equal(data.processors.size, 2);
+    }
+    Object.assign(port.sensorHalf, { silent: false, error: 6 });
+    assert.ok(!isUnreachable((await device.save(initial, new Map([["cpi", 800]]))).get("cpi")));
+  } finally {
+    await device.close();
+  }
+});
+
+test("reads the sensor settings back when the answer is lost", async () => {
+  for (const [change, expected, stored] of [
+    [{ lost: "answer" }, null, ["sensor"]], [{ lost: "request" }, /保存できませんでした/, []], [{ silent: true }, /確認できません/, []],
+  ]) {
+    const port = mockPort();
+    port.requestTimeout = 50;
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      const initial = await device.read();
+      Object.assign(port.sensorHalf, change);
+      const error = (await device.save(initial, new Map([["cpi", 800]]))).get("cpi");
+      if (expected) assert.match(error, expected);
+      else assert.equal(error, null);
+      assert.deepEqual(port.persisted, stored);
+    } finally {
+      await device.close();
+    }
+  }
+});
+
+test("drops unsaved sensor changes only after confirmation", async () => {
+  const port = mockPort({ sensorOptions: { staged: { rest1_sample_ms: 50 } } });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const initial = await device.read();
+    const changes = new Map([["cpi", 800]]);
+    const asked = [];
+    assert.match((await device.save(initial, changes, (kind) => { asked.push(kind); return false; })).get("cpi"), /未保存/);
+    assert.deepEqual(asked, ["sensor"]);
+    assert.match((await device.save(initial, new Map([["rest1_sample_ms", 60]]), () => true)).get("rest1_sample_ms"), /読み直して/);
+    port.sensorHalf.staged = { rest1_sample_ms: 50 };
+    assert.equal((await device.save(initial, changes, () => true)).get("cpi"), null);
+    assert.deepEqual(port.persisted, ["discard sensor", "discard sensor", "sensor"]);
+    const actual = await device.read();
+    assert.equal(actual.sensor.get("cpi").value, 800);
+    assert.equal(actual.sensor.get("rest1_sample_ms").value, 40);
   } finally {
     await device.close();
   }

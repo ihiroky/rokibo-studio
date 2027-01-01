@@ -205,7 +205,7 @@ export function keymapView({ working, busy, feedback, onLayersRead }) {
       render();
       if (changes.size || renames.size) throw new Error("一部の変更を保存後に確認できませんでした。");
       feedback("notice", "キーマップを保存しました。");
-    });
+    }, save);
   });
 
   return {

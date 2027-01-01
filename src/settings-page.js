@@ -116,7 +116,7 @@ export function settingsPage({ working, busy, feedback }, {
       }
       show(next);
       feedback("notice", savedNotice(changed));
-    });
+    }, save);
   });
   reload.addEventListener("click", () => refresh(`${label}の設定を読み直しました。`));
 

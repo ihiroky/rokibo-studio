@@ -1,4 +1,5 @@
-import { RokiboDevice, optionalSensorFields, sensorFields } from "./device.js";
+import { RokiboDevice } from "./device.js";
+import { isUnreachable, sensorFields } from "./sensor-rpc.js";
 import { demoBehaviorSettings, demoKeymap } from "./demo-keymap.js";
 import { sameBehavior, sameRules } from "./behavior-rpc.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
@@ -52,6 +53,8 @@ let snapshot;
 let busy = false;
 let connectionProgress;
 let connectionGeneration = 0;
+// Most saves are done sooner, and a brief flash would only distract.
+const savingDelay = 300;
 const keymap = keymapView({ working, busy: () => busy, feedback, onLayersRead });
 const combos = comboView({
   working, busy: () => busy, feedback,
@@ -121,12 +124,8 @@ function render(data) {
   }
   if (data && !data.sensor.has("cpi")) cpi.replaceChildren(new Option("取得できません", ""));
   const cpiState = element("cpi-state");
-  const missing = sensorFields.filter((field) => !optionalSensorFields.includes(field) && !data?.sensor.has(field));
-  cpiState.hidden = !data || !missing.length;
-  cpiState.textContent = !data?.sensor.size
-    ? "右側のセンサーの接続を確認し、読み直してください。"
-    : `一部の設定を取得できませんでした（${missing.map((field) => labels[field]).join("、")}）。読み直してください。`;
-  element("force-awake-state").hidden = !data?.sensor.size || data.sensor.has("force_awake");
+  cpiState.hidden = !data || data.sensor.size > 0;
+  cpiState.textContent = data?.sensorState?.error ?? "";
   cursor.value = data ? displayedScale(data, "mouse") : "";
   scroll.value = data ? displayedScale(data, "scroll") : "";
   renderLayerOptions();
@@ -231,18 +230,20 @@ function updateControls() {
 }
 
 // The sensor limits the time before the next rest stage to 1-255 steps, whose length follows the
-// current stage's sample time in units of 10 ms.
+// current stage's sample time. The device refuses other values, but only for settings that change.
 function updateRestState() {
   const messages = [];
+  const changes = currentChanges();
   for (const [stage, factor] of [[1, 16], [2, 128]]) {
     const downshift = sensorInputs.get(`rest${stage}_downshift_ms`);
     const sample = sensorInputs.get(`rest${stage}_sample_ms`);
+    downshift.setCustomValidity("");
     if (!downshift.value || !sample.value || !downshift.validity.valid || !sample.validity.valid) continue;
     const step = factor * Number(sample.value);
-    const actual = Math.min(Math.max(Number(downshift.value), step), step * 255);
-    if (actual !== Number(downshift.value)) {
-      messages.push(`休止${stage}の読み取り間隔に合わせて、休止${stage}から休止${stage + 1}に移るまでの時間は ${actual} ms になります。`);
-    }
+    if (Number(downshift.value) >= step && Number(downshift.value) <= step * 255) continue;
+    const text = `休止${stage}の読み取り間隔が ${sample.value} ms のとき、休止${stage}から休止${stage + 1}に移るまでの時間は ${Math.max(step, downshift.min)}〜${Math.min(step * 255, downshift.max)} ms にしてください。`;
+    messages.push(text);
+    if (changes.has(downshift.name) || changes.has(sample.name)) downshift.setCustomValidity(text);
   }
   const state = element("rest-state");
   const text = messages.join("\n");
@@ -250,7 +251,25 @@ function updateRestState() {
   state.hidden = !text;
 }
 
-async function working(action) {
+// Shows on the button that a save takes a moment. Returns a function that ends it.
+function showSaving(button) {
+  const label = button.textContent;
+  const timer = setTimeout(() => {
+    button.classList.add("saving");
+    button.textContent = "保存中…";
+    element("saving-status").textContent = "保存しています。";
+  }, savingDelay);
+  return () => {
+    clearTimeout(timer);
+    button.classList.remove("saving");
+    button.textContent = label;
+    element("saving-status").textContent = "";
+  };
+}
+
+// Pass the save button if the action is a save.
+async function working(action, button) {
+  const savingDone = button && showSaving(button);
   busy = true;
   feedback("error");
   feedback("notice");
@@ -260,6 +279,7 @@ async function working(action) {
   } catch (error) {
     if (error.name !== "NotFoundError") feedback("error", error.message);
   } finally {
+    savingDone?.();
     busy = false;
     updateControls();
     connection.loadIfNeeded();
@@ -415,14 +435,17 @@ form.addEventListener("submit", (event) => {
   const changes = currentChanges();
   if (!changes.size) return;
   void working(async () => {
-    const results = await current.save(snapshot, changes, () => window.confirm(
-      "ほかのアプリで変えたトラックボールの設定が、保存されないまま機器に残っています。回転や慣性など、この画面にない設定も含みます。残っている変更を破棄して、今回の変更を保存しますか？",
+    const results = await current.save(snapshot, changes, (kind) => window.confirm(kind === "sensor"
+      ? "ほかのアプリで変えたセンサーの設定が、保存されないまま機器に残っています。残っている変更を破棄して、今回の変更を保存しますか？"
+      : "ほかのアプリで変えたトラックボールの設定が、保存されないまま機器に残っています。回転や慣性など、この画面にない設定も含みます。残っている変更を破棄して、今回の変更を保存しますか？",
     ));
     if (device !== current) return;
 
+    // Waiting for a half that is not there would only delay the message.
+    const sensorChanged = sensorFields.some((field) => results.has(field) && !isUnreachable(results.get(field)));
     let data;
     try {
-      data = await current.read();
+      data = await current.read(sensorChanged ? undefined : snapshot);
     } catch {
       throw new Error("保存後の設定を読み取れませんでした。読み直して、反映された値を確認してください。");
     }
@@ -440,7 +463,7 @@ form.addEventListener("submit", (event) => {
     updateRestState();
     if (failures.length) feedback("error", failures.join("\n"));
     else feedback("notice", mode === "demo" ? "デモの設定に反映しました。" : "設定を保存しました。");
-  });
+  }, saveButton);
 });
 
 function restoreDraft(field, value) {

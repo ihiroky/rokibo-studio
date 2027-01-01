@@ -3,6 +3,7 @@ import { StudioSerial } from "./serial.js";
 import { readCombos, saveCombos } from "./combo-rpc.js";
 import { readBehaviors, saveBehaviors, subsystem as runtimeBehaviors } from "./behavior-rpc.js";
 import { readMacros, saveMacros } from "./macro-rpc.js";
+import { readSensor, saveSensor, sensorFields, subsystem as sensor } from "./sensor-rpc.js";
 import { conflict, invalidArgument, locked, outdatedFirmware, stateUnknown, storageFailed, unsavedChanges } from "./error-codes.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
 
@@ -19,26 +20,13 @@ const trackball = "rokibo__trackball";
 const display = "rokibo__display";
 const touchpad = "ihiroky__virtual_touchpad";
 const customSettings = "cormoran_custom_settings";
-const sensor = "cormoran__pmw3610";
-const allSources = 0xffffffff;
 const trackballFields = ["mouse", "scrollLayers", "scroll"];
-// Setting keys without the "@<sensor id>" suffix.
-export const sensorFields = [
-  "cpi", "report_interval_min_ms",
-  "run_downshift_ms", "rest1_downshift_ms", "rest2_downshift_ms",
-  "rest1_sample_ms", "rest2_sample_ms", "rest3_sample_ms",
-  "force_awake",
-];
-// Missing from firmware with an older sensor driver.
-export const optionalSensorFields = ["force_awake"];
 const displayFields = ["auto_off_seconds", "logo_ms", "battery_good", "battery_low", "layout_us"];
 const touchpadFields = [
   "scroll_scale_percent", "swipe_scale_percent", "zoom_counts", "invert_x", "invert_y", "invert_zoom",
   "start_threshold", "min_contact_ms", "settle_ms", "settle_max_ms",
   "coast_speed", "coast_drop_percent", "coast_boost_percent", "coast_stop", "coast_ms", "inertia_ms",
 ];
-// A relayed list arrives item by item. After this pause, the rest is considered lost.
-const listPause = 1000;
 // Deleting every stored record from flash may take longer than an ordinary request.
 const resetTimeout = 30000;
 
@@ -50,8 +38,6 @@ const applyErrors = new Map([
   [storageFailed, "機器が保存に失敗しました。設定は元の値のままです。"],
   [stateUnknown, "保存に失敗し、一部の設定だけが変わった可能性があります。読み直して確認してください。"],
 ]);
-
-class NoSettingsError extends Error {}
 
 export class RokiboDevice {
   #serial;
@@ -167,7 +153,7 @@ export class RokiboDevice {
     for (const key of keys) {
       const reference = [...uint(1, namespace), ...string(2, key)];
       const response = await this.#call(customSettings, 2, 3, message(1, reference));
-      values[key] = parseSetting(nested(response, 1)).value;
+      values[key] = settingValue(nested(response, 1));
     }
     return values;
   }
@@ -253,38 +239,6 @@ export class RokiboDevice {
 
   unpairProfile(index) {
     return this.#changeConnectionSettings(4, uint(1, index));
-  }
-
-  // `partial` returns what has arrived so far, for replies that may lose some of their items.
-  async #collect(name, readNotification, request, partial = () => undefined, timeout = this.#serial.requestTimeout + 500) {
-    const index = this.#subsystems.get(name);
-    let timer;
-    let listener;
-    const notifications = new Promise((resolve, reject) => {
-      listener = (source, payload) => {
-        if (source !== index) return;
-        const result = readNotification(payload);
-        if (result !== undefined) resolve(result);
-        else if (partial() !== undefined) wait(listPause);
-      };
-      const wait = (time) => {
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          const result = partial();
-          if (result !== undefined) resolve(result);
-          else reject(new NoSettingsError("機器から設定を取得できませんでした。"));
-        }, time);
-      };
-      this.#listeners.add(listener);
-      wait(timeout);
-    });
-    try {
-      const [result] = await Promise.all([notifications, request()]);
-      return result;
-    } finally {
-      clearTimeout(timer);
-      this.#listeners.delete(listener);
-    }
   }
 
   async keymap() {
@@ -408,33 +362,20 @@ export class RokiboDevice {
     return this.keymap();
   }
 
-  async #listSensorSettings(fields, prefix, timeout) {
-    const namespace = this.#subsystems.get(sensor);
-    const scope = [...uint(1, namespace), ...(prefix ? string(3, prefix) : []), ...uint(4, allSources)];
-    const found = new Map();
-    return this.#collect(customSettings, (payload) => {
-      const notification = nested(payload, 1);
-      if (first(notification, 1, 0) !== 0) return;
-      const setting = nested(notification, 2);
-      const field = text(setting, 2).split("@")[0];
-      if (first(setting, 1, 0) !== namespace || !fields.includes(field)) return;
-      found.set(field, parseSetting(setting));
-      if (found.size === fields.length) return found;
-    }, () => this.#call(customSettings, 1, 2, message(1, scope)), () => found.size ? found : undefined, timeout);
-  }
-
-  // On a dongle these come from the right half over BLE, which may drop part of a long list.
-  async #sensorSettings() {
-    const found = await this.#listSensorSettings(sensorFields);
-    for (const field of sensorFields) {
-      if (found.has(field)) continue;
-      // The sensor has just answered, so do not wait long for a setting it may not have.
-      const timeout = optionalSensorFields.includes(field) ? listPause : undefined;
-      const retried = await this.#listSensorSettings([field], `${field}@`, timeout).catch(() => null);
-      if (!retried) break;
-      found.set(field, retried.get(field));
-    }
-    return found;
+  get #sensor() {
+    const index = this.#subsystems.get(sensor);
+    return {
+      timeout: this.#serial.requestTimeout,
+      call: async (payload) => {
+        const response = await this.#serial.request(customTag, message(2, [...uint(1, index), ...message(2, payload)]));
+        return nested(nested(response, 2), 2);
+      },
+      listen: (listener) => {
+        const filtered = (source, payload) => { if (source === index) listener(payload); };
+        this.#listeners.add(filtered);
+        return () => this.#listeners.delete(filtered);
+      },
+    };
   }
 
   // zmk-module-runtime-input-processor: GetInfo (1), Discard (4) and Apply (5) answer with Info (2).
@@ -474,7 +415,7 @@ export class RokiboDevice {
         const same = (field) => field === "scrollLayers"
           ? stored.scrollLayers.value === snapshot.scrollLayers.value
           : ["multiplier", "divisor"].every((part) => stored.processors.get(field)[part] === snapshot.processors.get(field)[part]);
-        if (![...changes.keys()].filter((field) => trackballFields.includes(field)).every(same)) {
+        if (![...changes.keys()].every(same)) {
           throw Object.assign(new Error(), { code: conflict });
         }
         await apply(stored.revision);
@@ -484,15 +425,16 @@ export class RokiboDevice {
     }
   }
 
-  async read() {
+  // `previous`, from an earlier read, provides the sensor settings without asking the right half.
+  async read(previous) {
     const layers = await this.keymap();
     // Keep the other settings usable if the ball's cannot be read.
     const info = await this.#trackballInfo().catch(({ message }) => ({
       scrollLayers: null, processors: new Map(), trackballError: message,
     }));
-    // With a dongle the sensor may be asleep or disconnected. Keep other fields usable.
-    const sensor = await this.#sensorSettings().catch(() => new Map());
-    return { layers, sensor, ...info };
+    // With a dongle the right half may be disconnected. Keep the other fields usable.
+    const sensor = previous?.sensorState ?? await readSensor(this.#sensor).catch(({ message }) => ({ values: new Map(), error: message }));
+    return { layers, sensor: sensor.values, sensorState: sensor, ...info };
   }
 
   async #writeSetting(setting, value) {
@@ -503,40 +445,18 @@ export class RokiboDevice {
     ]);
   }
 
-  // A dongle acknowledges the write before the right half has received it, so read the value back.
-  // This also keeps several writes from overflowing the right half's request queue.
-  async #writeSensorSetting(field, setting, value) {
-    await this.#writeSetting(setting, value);
-    const actual = await this.#listSensorSettings([field], `${field}@`);
-    if (actual.get(field).value !== value) throw new Error("機器が値を受け付けませんでした。");
-  }
-
-  // `confirmDiscard` decides whether to drop changes another client left unsaved on the device.
+  // `confirmDiscard` gets "sensor" or "trackball" and decides whether to drop changes of that kind
+  // that another client left unsaved on the device.
   async save(snapshot, changes, confirmDiscard = () => false) {
     const results = new Map();
-    let applying;
-    const apply = () => applying ??= this.#applyTrackball(snapshot, changes, confirmDiscard);
-    const operations = [
-      ...sensorFields.map((field) => [
-        field, (value) => this.#writeSensorSetting(field, snapshot.sensor.get(field), value),
-      ]),
-      ...trackballFields.map((field) => [field, apply]),
-    ];
-    let sensorLost;
-    for (const [field, write] of operations) {
-      if (!changes.has(field)) continue;
-      if (sensorLost && sensorFields.includes(field)) {
-        results.set(field, sensorLost);
-        continue;
-      }
-      try {
-        await write(changes.get(field));
-        results.set(field, null);
-      } catch (error) {
-        results.set(field, error.message);
-        // Do not wait for a timeout on every remaining field.
-        if (error instanceof NoSettingsError) sensorLost = error.message;
-      }
+    for (const [fields, name, write] of [
+      [sensorFields, "sensor", (...args) => saveSensor(this.#sensor, snapshot.sensorState, ...args)],
+      [trackballFields, "trackball", (...args) => this.#applyTrackball(snapshot, ...args)],
+    ]) {
+      const changed = new Map([...changes].filter(([field]) => fields.includes(field)));
+      if (!changed.size) continue;
+      const error = await write(changed, () => confirmDiscard(name)).then(() => null, ({ message }) => message);
+      for (const field of changed.keys()) results.set(field, error);
     }
     return results;
   }
@@ -559,16 +479,11 @@ function parseParameter(entry) {
   return { kind: "nil", name };
 }
 
-function parseSetting(setting) {
+function settingValue(setting) {
   const encoded = nested(setting, 9);
   const value = encoded.has(3) ? first(encoded, 3) === 1 : first(encoded, 2);
   if (value === undefined) throw new Error("設定値を読み取れませんでした。");
-  return {
-    namespace: first(setting, 1, 0),
-    key: text(setting, 2),
-    source: first(setting, 10, 0),
-    value,
-  };
+  return value;
 }
 
 export function toFraction(value) {
