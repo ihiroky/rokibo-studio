@@ -371,8 +371,9 @@ resetButton.addEventListener("click", async () => {
     const step = element("reset-progress-step");
     step.textContent = "保存された設定を消去しています…";
     resetProgress.showModal();
+    let complete;
     try {
-      await current.resetSettings();
+      complete = await current.resetSettings();
       step.textContent = "初期化後の設定を読み込んでいます…";
     } finally {
       // Even a failed reset may have changed some settings. Detach the views so that they drop their
@@ -393,7 +394,8 @@ resetButton.addEventListener("click", async () => {
     }
     if (device !== current) return;
     render(data);
-    if (data.sensor.size) feedback("notice", mode === "demo" ? "デモの設定を初期化しました。" : "すべての設定を初期化しました。変更したレイヤー名は、キーボードを再起動すると初期値に戻ります。");
+    if (data.sensor.size) feedback("notice", mode === "demo" ? "デモの設定を初期化しました。"
+      : `すべての設定を初期化しました。${complete ? "" : "変更したレイヤー名は、キーボードを再起動すると初期値に戻ります。"}`);
     else feedback("error", "設定を初期化しましたが、右側のセンサーから応答がありません。センサーの設定は残っている場合があります。右側を接続してから、もう一度初期化してください。");
   });
   resetProgress.close();
@@ -414,7 +416,9 @@ form.addEventListener("submit", (event) => {
   const changes = currentChanges();
   if (!changes.size) return;
   void working(async () => {
-    const results = await current.save(snapshot, changes);
+    const results = await current.save(snapshot, changes, () => window.confirm(
+      "ほかのアプリで変えたトラックボールの設定が、保存されないまま機器に残っています。回転や慣性など、この画面にない設定も含みます。残っている変更を破棄して、今回の変更を保存しますか？",
+    ));
     if (device !== current) return;
 
     let data;
