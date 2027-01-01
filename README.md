@@ -16,9 +16,9 @@ Chrome または Edge で `http://127.0.0.1:4173/` を開きます。
 
 「その他」の「設定の初期化」は、キーマップ、キー動作、マクロ、コンボ、トラックボール、タッチパッド、ディスプレイの設定を消去し、ファームウェアの初期値に戻します。Bluetooth のペアリング、プロファイル名、入力の優先順位は残ります。ドングルから初期化する場合は、左右を接続しておいてください。
 
-CPI は既存の Studio RPC を使います。カーソル感度、スクロール倍率、スクロールレイヤーは1回の要求でまとめて保存し、失敗した場合は元の値を保ちます。これらの変更と、キー動作の保存には、[zmk-config-rokibo_rev2#47](https://github.com/ihiroky/zmk-config-rokibo_rev2/pull/47) 以降のファームウェアが必要です。
+カーソル感度、スクロール倍率、スクロールレイヤーは1回の要求でまとめて保存し、失敗した場合は元の値を保ちます。これらの変更と、キー動作の保存には、[zmk-config-rokibo_rev2#47](https://github.com/ihiroky/zmk-config-rokibo_rev2/pull/47) 以降のファームウェアが必要です。CPI などセンサーの設定も同じように保存しますが、ドングルと右側の両方に [#48](https://github.com/ihiroky/zmk-config-rokibo_rev2/pull/48) 以降が必要です。
 「トラックボール」では、最小報告間隔と、センサーが休止に移る時間・休止中の読み取り間隔も変更できます。
-「操作中はセンサーを休止させない」を有効にすると、キーやボールの操作が約30秒なくなるまでセンサーを休止させません。`force_awake` 設定を持つセンサードライバーを組み込んだファームウェアが必要です。
+「操作中はセンサーを休止させない」を有効にすると、キーやボールの操作が約30秒なくなるまでセンサーを休止させません。
 「タッチパッド」では、[zmk-module-virtual-touchpad](https://github.com/ihiroky/zmk-module-virtual-touchpad) によるスクロール、ズーム、スワイプの感度、向き、慣性を変更できます。`CONFIG_ZMK_VIRTUAL_TOUCHPAD_STUDIO_RPC=y` でビルドしたファームウェアが必要です。設定は接続中の機器に保存するため、右側とドングルで別の値になります。
 「ディスプレイ」では、IPS 付きドングルの自動消灯、起動ロゴ、電池残量の色、キー表示の配列を変更できます。`rokibo__display` サブシステムを持つファームウェアが必要です。
 カーソル感度、スクロール倍率、スクロールレイヤーの編集には、[zmk-module-runtime-input-processor](https://github.com/ihiroky/zmk-module-runtime-input-processor) の `rokibo__trackball` サブシステムを持つ Rokibo ファームウェアが必要です。キー動作の編集には zmk-module-runtime-behaviors の `ihiroky__runtime_behaviors` サブシステムが必要です。

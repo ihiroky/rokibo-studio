@@ -1,4 +1,5 @@
-import { RokiboDevice, optionalSensorFields, sensorFields } from "./device.js";
+import { RokiboDevice } from "./device.js";
+import { sensorFields } from "./sensor-rpc.js";
 import { demoBehaviorSettings, demoKeymap } from "./demo-keymap.js";
 import { sameBehavior, sameRules } from "./behavior-rpc.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
@@ -121,12 +122,8 @@ function render(data) {
   }
   if (data && !data.sensor.has("cpi")) cpi.replaceChildren(new Option("取得できません", ""));
   const cpiState = element("cpi-state");
-  const missing = sensorFields.filter((field) => !optionalSensorFields.includes(field) && !data?.sensor.has(field));
-  cpiState.hidden = !data || !missing.length;
-  cpiState.textContent = !data?.sensor.size
-    ? "右側のセンサーの接続を確認し、読み直してください。"
-    : `一部の設定を取得できませんでした（${missing.map((field) => labels[field]).join("、")}）。読み直してください。`;
-  element("force-awake-state").hidden = !data?.sensor.size || data.sensor.has("force_awake");
+  cpiState.hidden = !data || data.sensor.size > 0;
+  cpiState.textContent = data?.sensorState?.error ?? "";
   cursor.value = data ? displayedScale(data, "mouse") : "";
   scroll.value = data ? displayedScale(data, "scroll") : "";
   renderLayerOptions();
@@ -231,18 +228,20 @@ function updateControls() {
 }
 
 // The sensor limits the time before the next rest stage to 1-255 steps, whose length follows the
-// current stage's sample time in units of 10 ms.
+// current stage's sample time. The device refuses other values, but only for settings that change.
 function updateRestState() {
   const messages = [];
+  const changes = currentChanges();
   for (const [stage, factor] of [[1, 16], [2, 128]]) {
     const downshift = sensorInputs.get(`rest${stage}_downshift_ms`);
     const sample = sensorInputs.get(`rest${stage}_sample_ms`);
+    downshift.setCustomValidity("");
     if (!downshift.value || !sample.value || !downshift.validity.valid || !sample.validity.valid) continue;
     const step = factor * Number(sample.value);
-    const actual = Math.min(Math.max(Number(downshift.value), step), step * 255);
-    if (actual !== Number(downshift.value)) {
-      messages.push(`休止${stage}の読み取り間隔に合わせて、休止${stage}から休止${stage + 1}に移るまでの時間は ${actual} ms になります。`);
-    }
+    if (Number(downshift.value) >= step && Number(downshift.value) <= step * 255) continue;
+    const text = `休止${stage}の読み取り間隔が ${sample.value} ms のとき、休止${stage}から休止${stage + 1}に移るまでの時間は ${Math.max(step, downshift.min)}〜${Math.min(step * 255, downshift.max)} ms にしてください。`;
+    messages.push(text);
+    if (changes.has(downshift.name) || changes.has(sample.name)) downshift.setCustomValidity(text);
   }
   const state = element("rest-state");
   const text = messages.join("\n");
@@ -415,8 +414,9 @@ form.addEventListener("submit", (event) => {
   const changes = currentChanges();
   if (!changes.size) return;
   void working(async () => {
-    const results = await current.save(snapshot, changes, () => window.confirm(
-      "ほかのアプリで変えたトラックボールの設定が、保存されないまま機器に残っています。回転や慣性など、この画面にない設定も含みます。残っている変更を破棄して、今回の変更を保存しますか？",
+    const results = await current.save(snapshot, changes, (kind) => window.confirm(kind === "sensor"
+      ? "ほかのアプリで変えたセンサーの設定が、保存されないまま機器に残っています。残っている変更を破棄して、今回の変更を保存しますか？"
+      : "ほかのアプリで変えたトラックボールの設定が、保存されないまま機器に残っています。回転や慣性など、この画面にない設定も含みます。残っている変更を破棄して、今回の変更を保存しますか？",
     ));
     if (device !== current) return;
 
