@@ -7,6 +7,6 @@ export const touchpadView = (context) => settingsPage(context, {
   unsupported: "タッチパッドの設定には、対応ファームウェアが必要です。",
   isSupported: (device) => device.supportsTouchpadSettings,
   read: (device) => device.readTouchpadSettings(),
-  write: (device, changes) => device.saveTouchpadSettings(changes),
+  write: (device, ...args) => device.saveTouchpadSettings(...args),
   savedNotice: () => "設定を保存しました。次のタッチパッド操作から反映されます。",
 });

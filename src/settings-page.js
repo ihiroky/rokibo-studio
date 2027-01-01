@@ -1,6 +1,7 @@
 // A page that edits a fixed set of firmware settings and saves them together.
 // Form control names are the firmware's setting keys. A select stands for a boolean setting.
 // A number input with data-scale shows the setting divided by that scale, for example mm for 0.01 mm.
+// `read` and `write` return { values, revision }, and `write` stores all changes or none.
 // The element IDs start with `id`; `label` names the settings in messages.
 export function settingsPage({ working, busy, feedback }, {
   id, label, unsupported, isSupported, read, write, check = () => {}, savedNotice = () => "設定を保存しました。",
@@ -42,8 +43,8 @@ export function settingsPage({ working, busy, feedback }, {
   function show(next) {
     data = next;
     for (const input of inputs) {
-      if (input.type === "checkbox") input.checked = data[input.name];
-      else input.value = String(input.type === "number" ? data[input.name] / scale(input) : data[input.name]);
+      if (input.type === "checkbox") input.checked = data.values[input.name];
+      else input.value = String(input.type === "number" ? data.values[input.name] / scale(input) : data.values[input.name]);
     }
     check(form.elements);
   }
@@ -54,7 +55,7 @@ export function settingsPage({ working, busy, feedback }, {
       const value = input.type === "checkbox" ? input.checked
         : input.type === "number" ? unscale(input) : input.value === "true";
       // An empty field counts as a change so that saving reports it as missing.
-      if (input.value === "" || value !== data[input.name]) changed.set(input.name, value);
+      if (input.value === "" || value !== data.values[input.name]) changed.set(input.name, value);
     }
     return changed;
   }
@@ -95,25 +96,11 @@ export function settingsPage({ working, busy, feedback }, {
     const changed = changes();
     if (!changed.size) return;
     void working(async () => {
-      let failure;
-      try {
-        await write(current, changed);
-      } catch (error) {
-        failure = error;
-      }
+      // If this fails, the draft stays on the page.
+      const next = await write(current, data, changed, () => window.confirm(
+        `ほかのアプリで変えた${label}の設定が、保存されないまま機器に残っています。残っている変更をすべて破棄して、今回の変更を保存しますか？`,
+      ));
       if (device !== current) return;
-      let next;
-      try {
-        next = await read(current);
-      } catch {
-        throw new Error("保存後の設定を読み取れませんでした。「読み直す」で反映された値を確認してください。");
-      }
-      if (device !== current) return;
-      if (failure || [...changed].some(([key, value]) => next[key] !== value)) {
-        // Keep the draft. Only values the device did not take still count as changes.
-        data = next;
-        throw failure ?? new Error("保存した値を確認できませんでした。");
-      }
       show(next);
       feedback("notice", savedNotice(changed));
     }, save);
