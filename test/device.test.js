@@ -19,7 +19,7 @@ const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
 
-function mockPort({ scrollLayers = true, apply = false, applyError, unsavedMask, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
+function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, failScrollLayerRead = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
   const sensorValues = {
     cpi: 600, report_interval_min_ms: 8,
@@ -28,11 +28,10 @@ function mockPort({ scrollLayers = true, apply = false, applyError, unsavedMask,
     ...(forceAwake && { force_awake: false }),
   };
   let mask = 64;
-  let stagedMask = mask;
   let revision = 0xfffffff0;
   const processors = [
-    { id: 1, name: "mouse", multiplier: 1, divisor: 1 },
-    { id: 0, name: "scroll", multiplier: 1, divisor: 1 },
+    { name: "mouse", multiplier: 1, divisor: 1 },
+    { name: "scroll", multiplier: 1, divisor: 1 },
   ];
   const localValues = new Map([[display, displayValues], [touchpad, touchpadValues]]);
   const persisted = [];
@@ -61,8 +60,8 @@ function mockPort({ scrollLayers = true, apply = false, applyError, unsavedMask,
     if (index === macroSubsystem) return macroHandler(data);
     if (index === behaviorSubsystem) return behaviorHandler(data);
     if (index === trackball) {
-      // zmk-module-runtime-input-processor: GetInfo 1, SetConfig 2, Save 3, Discard 4; Info is 2.
-      // With Apply 5, Info also carries the scales 4 and 5, an API version 5 and a revision 6.
+      // zmk-module-runtime-input-processor: GetInfo 1, Discard 4, Apply 5; Info is 2.
+      // Firmware without Apply reports neither the scales 4 and 5, nor an API version 5 and a revision 6.
       const scale = (tag, name) => {
         const { multiplier, divisor } = processors.find((processor) => processor.name === name);
         return message(tag, [...uint(1, multiplier), ...uint(2, divisor)]);
@@ -96,18 +95,7 @@ function mockPort({ scrollLayers = true, apply = false, applyError, unsavedMask,
         return info();
       }
       if (data.has(1)) return failScrollLayerRead ? message(1, string(1, "read failed")) : info();
-      if (data.has(2)) {
-        const config = nested(nested(data, 2), 1);
-        assert.equal(first(config, 2), 16);
-        assert.equal(first(config, 3), 1);
-        stagedMask = first(config, 1, 0);
-        return info();
-      }
-      if (data.has(3)) {
-        mask = stagedMask;
-        persisted.push("scrollLayers");
-      }
-      return info();
+      assert.fail("unexpected trackball request");
     }
     if (index === bluetooth) {
       if (data.has(1)) return message(2, [
@@ -135,33 +123,9 @@ function mockPort({ scrollLayers = true, apply = false, applyError, unsavedMask,
       return message(5, uint(1, 1));
     }
     if (index === rip) {
-      assert.ok(!apply || data.has(21), "Apply replaces the other trackball requests");
-      if (data.has(1)) {
-        for (const { id, name, multiplier, divisor } of processors) {
-          notify(rip, message(1, message(1, [
-            ...uint(1, id), ...string(2, name), ...uint(3, multiplier), ...uint(4, divisor),
-          ])));
-        }
-        return message(2);
-      }
-      if (data.has(21)) {
-        resets.push("scaling");
-        return failDiscard ? message(1, string(1, "discard failed")) : message(22);
-      }
-      if (data.has(20)) {
-        persisted.push("scaling");
-        return message(21);
-      }
-      const tag = data.has(3) ? 3 : 4;
-      const update = nested(data, tag);
-      assert.equal(first(update, 3), 1);
-      if (tag === 3 && failFirstMultiplier) {
-        failFirstMultiplier = false;
-        return message(1, string(1, "write failed"));
-      }
-      const processor = processors.find(({ id }) => id === first(update, 1));
-      processor[tag === 3 ? "multiplier" : "divisor"] = first(update, 2);
-      return message(tag + 1);
+      assert.ok(data.has(21), "Apply replaces the other trackball requests");
+      resets.push("scaling");
+      return failDiscard ? message(1, string(1, "discard failed")) : message(22);
     }
 
     assert.equal(index, settings);
@@ -335,7 +299,7 @@ test("escapes framing bytes across serial chunks", () => {
   assert.deepEqual(received, [payload]);
 });
 
-test("discovers subsystem indices and saves the everyday settings", async () => {
+test("discovers subsystem indices and stores the trackball settings in one request", async () => {
   const port = mockPort();
   const device = await RokiboDevice.open(port, () => {});
   try {
@@ -343,32 +307,6 @@ test("discovers subsystem indices and saves the everyday settings", async () => 
     assert.deepEqual(initial.layers.map(({ id }) => id), [0, 6]);
     assert.equal(initial.sensor.get("cpi").value, 600);
     assert.equal(initial.scrollLayers.value, 64);
-    const result = await device.save(initial, new Map([
-      ["cpi", 800], ["mouse", 1.25], ["scrollLayers", 0], ["scroll", 0.75],
-    ]));
-    assert.deepEqual([...result.values()], [null, null, null, null]);
-    assert.deepEqual(port.persisted, ["cpi", "scaling", "scrollLayers", "scaling"]);
-
-    const actual = await device.read();
-    assert.equal(actual.sensor.get("cpi").value, 800);
-    assert.equal(actual.scrollLayers.value, 0);
-    assert.deepEqual(actual.processors.get("mouse"), { id: 1, multiplier: 5, divisor: 4 });
-    assert.deepEqual(actual.processors.get("scroll"), { id: 0, multiplier: 3, divisor: 4 });
-
-    const selected = (1 << 0) | (1 << 6);
-    const updated = await device.save(actual, new Map([["scrollLayers", selected]]));
-    assert.equal(updated.get("scrollLayers"), null);
-    assert.equal((await device.read()).scrollLayers.value, selected);
-  } finally {
-    await device.close();
-  }
-});
-
-test("stores the trackball settings in one request when the firmware has Apply", async () => {
-  const port = mockPort({ apply: true });
-  const device = await RokiboDevice.open(port, () => {});
-  try {
-    const initial = await device.read();
     assert.deepEqual(initial.processors.get("mouse"), { multiplier: 1, divisor: 1 });
     const result = await device.save(initial, new Map([
       ["cpi", 800], ["mouse", 1.25], ["scrollLayers", 0], ["scroll", 0.75],
@@ -377,6 +315,7 @@ test("stores the trackball settings in one request when the firmware has Apply",
     assert.deepEqual(port.persisted, ["cpi", "apply"]);
 
     const actual = await device.read();
+    assert.equal(actual.sensor.get("cpi").value, 800);
     assert.equal(actual.scrollLayers.value, 0);
     assert.deepEqual(actual.processors.get("mouse"), { multiplier: 5, divisor: 4 });
     assert.deepEqual(actual.processors.get("scroll"), { multiplier: 3, divisor: 4 });
@@ -393,7 +332,7 @@ test("stores the trackball settings in one request when the firmware has Apply",
 
 test("reports one Apply error for every changed trackball field", async () => {
   for (const [code, expected] of [[3, /読み直してください/], [4, /未保存/], [5, /device error/]]) {
-    const port = mockPort({ apply: true, applyError: code });
+    const port = mockPort({ applyError: code });
     const device = await RokiboDevice.open(port, () => {});
     try {
       const result = await device.save(await device.read(), new Map([["cpi", 800], ["mouse", 2], ["scrollLayers", 1]]));
@@ -408,7 +347,7 @@ test("reports one Apply error for every changed trackball field", async () => {
 });
 
 test("drops changes left unsaved on the device only after confirmation", async () => {
-  const port = mockPort({ apply: true, unsavedMask: 1 });
+  const port = mockPort({ unsavedMask: 1 });
   const device = await RokiboDevice.open(port, () => {});
   try {
     const initial = await device.read();
@@ -429,7 +368,7 @@ test("drops changes left unsaved on the device only after confirmation", async (
 });
 
 test("does not overwrite a stored value that differs from the snapshot after discarding", async () => {
-  const port = mockPort({ apply: true, unsavedMask: 1 });
+  const port = mockPort({ unsavedMask: 1 });
   const device = await RokiboDevice.open(port, () => {});
   try {
     const stale = await device.read();
@@ -442,29 +381,23 @@ test("does not overwrite a stored value that differs from the snapshot after dis
   }
 });
 
-test("loads the existing settings on a version without scroll layer editing", async () => {
-  const device = await RokiboDevice.open(mockPort({ scrollLayers: false }), () => {});
-  try {
-    const data = await device.read();
-    assert.equal(data.scrollLayers, null);
-    assert.equal(data.scrollLayerError, undefined);
-    assert.equal(data.sensor.get("cpi").value, 600);
-    assert.equal(data.processors.size, 2);
-  } finally {
-    await device.close();
-  }
-});
-
-test("keeps other trackball controls available when the scroll layer mask cannot be read", async () => {
-  const device = await RokiboDevice.open(mockPort({ failScrollLayerRead: true }), () => {});
-  try {
-    const data = await device.read();
-    assert.equal(data.scrollLayers, null);
-    assert.match(data.scrollLayerError, /read failed/);
-    assert.equal(data.sensor.get("cpi").value, 600);
-    assert.equal(data.processors.size, 2);
-  } finally {
-    await device.close();
+test("keeps the sensor settings usable when the trackball settings cannot be read", async () => {
+  for (const [options, expected] of [
+    [{ apply: 0 }, /ファームウェアを更新/], [{ scrollLayers: false }, /ファームウェアを更新/], [{ failScrollLayerRead: true }, /read failed/],
+  ]) {
+    const port = mockPort(options);
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      const data = await device.read();
+      assert.equal(data.scrollLayers, null);
+      assert.match(data.trackballError, expected);
+      assert.equal(data.processors.size, 0);
+      assert.equal(data.sensor.get("cpi").value, 600);
+      assert.equal((await device.save(data, new Map([["cpi", 800]]))).get("cpi"), null);
+      assert.deepEqual(port.persisted, ["cpi"]);
+    } finally {
+      await device.close();
+    }
   }
 });
 
@@ -532,7 +465,7 @@ test("stops writing sensor settings once the sensor no longer answers", async ()
     assert.match(result.get("cpi"), /取得できません/);
     assert.match(result.get("run_downshift_ms"), /取得できません/);
     assert.equal(result.get("mouse"), null);
-    assert.deepEqual(port.persisted, ["cpi", "scaling"]);
+    assert.deepEqual(port.persisted, ["cpi", "apply"]);
     const data = await device.read();
     assert.equal(data.sensor.size, 0);
     assert.equal(data.processors.size, 2);
@@ -590,7 +523,7 @@ test("resets stored settings, then makes the modules load the defaults", async (
     port.resets.push("combos");
     return message(4);
   };
-  const port = mockPort({ comboHandler });
+  const port = mockPort({ comboHandler, apply: 1 });
   const device = await RokiboDevice.open(port, () => {});
   try {
     await device.resetSettings();
@@ -616,7 +549,7 @@ test("leaves applying the defaults to firmware that does so itself", async () =>
 test("reports whether a failed reset has erased the stored settings", async () => {
   for (const [options, message, resets] of [
     [{ resetResult: 0 }, /初期化を完了できませんでした/, ["stored"]],
-    [{ failDiscard: true }, /消去しましたが.*再起動/, ["stored", "keymap", "scaling"]],
+    [{ failDiscard: true, apply: 1 }, /消去しましたが.*再起動/, ["stored", "keymap", "scaling"]],
   ]) {
     const port = mockPort(options);
     const device = await RokiboDevice.open(port, () => {});
@@ -626,19 +559,6 @@ test("reports whether a failed reset has erased the stored settings", async () =
     } finally {
       await device.close();
     }
-  }
-});
-
-test("restores the original ratio if the second RPC fails", async () => {
-  const device = await RokiboDevice.open(mockPort({ failFirstMultiplier: true }), () => {});
-  try {
-    const result = await device.save(await device.read(), new Map([["mouse", 1.25]]));
-    assert.equal(result.get("mouse"), "write failed");
-    assert.deepEqual((await device.read()).processors.get("mouse"), {
-      id: 1, multiplier: 1, divisor: 1,
-    });
-  } finally {
-    await device.close();
   }
 });
 
@@ -773,7 +693,7 @@ const binding = (id, param1) => [...uint(1, id), ...uint(2, param1)];
 
 // Mirrors modules/zmk-module-runtime-behaviors: rules change in RAM until Save.
 // 4 is a hold-tap; 8 (mod-morph) and 12 (tap dance) hold definitions addressed by ID.
-function behaviorPort({ rejectWrite = false, apply = false, failApply = () => 0, loseAnswer = false } = {}) {
+function behaviorPort({ apply = true, failApply = () => 0, loseAnswer = false } = {}) {
   const holdTap = holdTapRules(200);
   const stored = new Map([
     ["8:0", message(2, [...message(1, binding(7, 1)), ...message(2, binding(7, 8)), ...uint(3, 1)])],
@@ -829,24 +749,7 @@ function behaviorPort({ rejectWrite = false, apply = false, failApply = () => 0,
         return loseAnswer ? message(9) : answer;
       }
       if (tag === 2) return describe(keyOf(body, 2));
-      if (tag === 3) {
-        if (rejectWrite) return message(1, string(1, "write rejected"));
-        staged.set(keyOf(body, 3), [...first(body, 2)]);
-        return describe(keyOf(body, 3));
-      }
-      if (tag === 4) {
-        staged.set(keyOf(body, 2), null);
-        stagedNames.set(keyOf(body, 2), "");
-        return describe(keyOf(body, 2));
-      }
-      if (tag === 7) {
-        stagedNames.set(keyOf(body, 3), text(body, 2));
-        return describe(keyOf(body, 3));
-      }
-      if (tag === 5) {
-        for (const [key, rules] of staged) rules ? stored.set(key, rules) : stored.delete(key);
-        for (const [key, name] of stagedNames) name ? storedNames.set(key, name) : storedNames.delete(key);
-      }
+      assert.equal(tag, 6);
       staged.clear();
       stagedNames.clear();
       return message(4);
@@ -877,7 +780,7 @@ test("encodes runtime behavior rules in the module protobuf layout", () => {
   assert.deepEqual(decoded.bindings, dance.bindings);
 });
 
-test("lists runtime behaviors, stages changed ones, saves once and reads back", async () => {
+test("lists runtime behaviors, saves changed ones and returns them to devicetree", async () => {
   const { port, calls, stored } = behaviorPort();
   const device = await RokiboDevice.open(port, () => {});
   try {
@@ -892,46 +795,13 @@ test("lists runtime behaviors, stages changed ones, saves once and reads back", 
     assert.equal(saved[0].tappingTermMs, 180);
     assert.equal(saved[0].customized, true);
     assert.equal(saved[0].unsaved, false);
-    assert.deepEqual(calls, [1, 2, 2, 2, 1, 1, 2, 2, 2, 3, 5, 1, 2, 2, 2]);
+    assert.deepEqual(calls, [1, 2, 2, 2, 1, 2, 8]);
     assert.equal(stored.size, 3);
 
     const reset = await device.saveBehaviorSettings(saved, saved.map((entry) => entry.kind === "hold-tap" ? { ...entry, reset: true } : entry));
     assert.equal(reset[0].customized, false);
     assert.equal(reset[0].tappingTermMs, 200);
     assert.equal(stored.size, 2);
-  } finally {
-    await device.close();
-  }
-});
-
-test("saves a name without rewriting rules, and creates and deletes a definition", async () => {
-  const { port, calls, stored, storedNames } = behaviorPort();
-  const device = await RokiboDevice.open(port, () => {});
-  try {
-    const original = await device.readBehaviorSettings();
-    assert.equal(original[0].name, "");
-    calls.length = 0;
-    const named = await device.saveBehaviorSettings(original, original.map((entry) =>
-      entry.kind === "hold-tap" ? { ...entry, name: "親指 Ctrl", customized: true } : entry));
-    assert.deepEqual(calls.filter((tag) => tag >= 3), [7, 5]);
-    assert.equal(named[0].name, "親指 Ctrl");
-    assert.equal(named[0].customized, true);
-    assert.equal(stored.size, 2);
-
-    calls.length = 0;
-    const bindings = [{ behaviorId: 1, param1: 0x70004, param2: 0 }];
-    const added = await device.saveBehaviorSettings(named, named.map((entry) =>
-      entry.key === "12:0" ? { ...entry, bindings, name: "Tap Dance 1", added: true, customized: true } : entry));
-    assert.deepEqual(calls.filter((tag) => tag >= 3), [3, 7, 5]);
-    const created = added.find(({ key }) => key === "12:0");
-    assert.equal(created.customized, true);
-    assert.equal(created.name, "Tap Dance 1");
-    assert.deepEqual(created.bindings, bindings);
-
-    const removed = await device.saveBehaviorSettings(added, added.map((entry) => ({ ...entry, reset: entry.key === "12:0" })));
-    assert.equal(removed.find(({ key }) => key === "12:0").customized, false);
-    assert.deepEqual([...stored.keys()], ["8:0", "12:2"]);
-    assert.deepEqual([...storedNames.keys()], ["4:0"]);
   } finally {
     await device.close();
   }
@@ -989,23 +859,10 @@ test("offers macros by name, and keeps referenced slots without a macro", () => 
   assert.equal(applyMacros(behaviors(), { maxEntries: 4, macros: [] }, new Set()).get(13).hidden, true);
 });
 
-test("discards staged runtime behavior writes when the device rejects one", async () => {
-  const { port, calls } = behaviorPort({ rejectWrite: true });
-  const device = await RokiboDevice.open(port, () => {});
-  try {
-    const original = await device.readBehaviorSettings();
-    const draft = original.map((entry) => entry.key === "12:2" ? { ...entry, tappingTermMs: 300, customized: true } : entry);
-    await assert.rejects(device.saveBehaviorSettings(original, draft), /write rejected/);
-    assert.deepEqual(calls.slice(-2), [3, 6]);
-  } finally {
-    await device.close();
-  }
-});
-
 const editHoldTap = (change) => (entry) => entry.kind === "hold-tap" ? { ...entry, customized: true, ...change } : entry;
 
 test("stores each changed behavior with one request", async () => {
-  const { port, calls, stored, storedNames } = behaviorPort({ apply: true });
+  const { port, calls, stored, storedNames } = behaviorPort();
   const device = await RokiboDevice.open(port, () => {});
   try {
     const original = await device.readBehaviorSettings();
@@ -1035,8 +892,21 @@ test("stores each changed behavior with one request", async () => {
   }
 });
 
+test("does not save behaviors to firmware without Apply", async () => {
+  const { port, calls } = behaviorPort({ apply: false });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const original = await device.readBehaviorSettings();
+    calls.length = 0;
+    await assert.rejects(device.saveBehaviorSettings(original, original.map(editHoldTap({ tappingTermMs: 180 }))), /ファームウェアを更新/);
+    assert.deepEqual(calls, [1]);
+  } finally {
+    await device.close();
+  }
+});
+
 test("reports which behaviors were stored when a later one fails", async () => {
-  const { port, stored } = behaviorPort({ apply: true, failApply: (key) => key === "12:2" ? 6 : 0 });
+  const { port, stored } = behaviorPort({ failApply: (key) => key === "12:2" ? 6 : 0 });
   const device = await RokiboDevice.open(port, () => {});
   try {
     const original = await device.readBehaviorSettings();
@@ -1053,7 +923,7 @@ test("reports which behaviors were stored when a later one fails", async () => {
 });
 
 test("asks before discarding behaviors staged by another client, and ignores unrelated ones", async () => {
-  const { port, calls, stored, staged } = behaviorPort({ apply: true });
+  const { port, calls, stored, staged } = behaviorPort();
   const device = await RokiboDevice.open(port, () => {});
   try {
     let original = await device.readBehaviorSettings();
@@ -1076,7 +946,7 @@ test("asks before discarding behaviors staged by another client, and ignores unr
 });
 
 test("refuses to overwrite a behavior that changed, and checks it when the answer is lost", async () => {
-  const { port, calls, stored } = behaviorPort({ apply: true, loseAnswer: true });
+  const { port, calls, stored } = behaviorPort({ loseAnswer: true });
   const device = await RokiboDevice.open(port, () => {});
   try {
     const original = await device.readBehaviorSettings();

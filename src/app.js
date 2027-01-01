@@ -139,9 +139,7 @@ function renderLayerOptions(mask = snapshot?.scrollLayers?.value) {
   if (!data?.scrollLayers) {
     const hint = document.createElement("p");
     hint.className = "field-state";
-    hint.textContent = data?.scrollLayerError || (data
-      ? "スクロールレイヤーの編集には対応ファームウェアが必要です。"
-      : "USB 接続後にレイヤーを取得します。");
+    hint.textContent = data ? data.trackballError : "USB 接続後にレイヤーを取得します。";
     layerOptions.append(hint);
   } else {
     for (const layer of data.layers) {
@@ -169,8 +167,8 @@ function onLayersRead(layers) {
 }
 
 function displayedScale(data, name) {
-  const { multiplier, divisor } = data.processors.get(name);
-  return (multiplier / divisor).toFixed(2);
+  const scale = data.processors.get(name);
+  return scale ? (scale.multiplier / scale.divisor).toFixed(2) : "";
 }
 
 function currentChanges() {
@@ -205,8 +203,9 @@ function updateControls() {
   const enabled = !!snapshot && !busy;
   for (const [field, input] of sensorInputs) input.disabled = !enabled || !snapshot.sensor.has(field);
   updateRestState();
-  cursor.disabled = !enabled;
-  scroll.disabled = !enabled;
+  for (const [name, input] of [["mouse", cursor], ["scroll", scroll]]) {
+    input.disabled = !enabled || !snapshot.processors.has(name);
+  }
   for (const input of layerOptions.querySelectorAll("input")) input.disabled = !enabled;
   saveButton.disabled = !enabled || !currentChanges().size;
   reloadButton.disabled = busy || !device;
