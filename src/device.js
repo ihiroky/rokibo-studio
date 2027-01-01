@@ -3,7 +3,7 @@ import { StudioSerial } from "./serial.js";
 import { readCombos, saveCombos } from "./combo-rpc.js";
 import { readBehaviors, saveBehaviors, subsystem as runtimeBehaviors } from "./behavior-rpc.js";
 import { readMacros, saveMacros } from "./macro-rpc.js";
-import { conflict, invalidArgument, locked, stateUnknown, storageFailed, unsavedChanges } from "./error-codes.js";
+import { conflict, invalidArgument, locked, outdatedFirmware, stateUnknown, storageFailed, unsavedChanges } from "./error-codes.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
 
 // Tags from the ZMK Studio, cormoran custom settings and runtime input processor
@@ -21,7 +21,7 @@ const touchpad = "ihiroky__virtual_touchpad";
 const customSettings = "cormoran_custom_settings";
 const sensor = "cormoran__pmw3610";
 const allSources = 0xffffffff;
-const processorNames = ["mouse", "scroll"];
+const trackballFields = ["mouse", "scrollLayers", "scroll"];
 // Setting keys without the "@<sensor id>" suffix.
 export const sensorFields = [
   "cpi", "report_interval_min_ms",
@@ -408,21 +408,6 @@ export class RokiboDevice {
     return this.keymap();
   }
 
-  async #processors() {
-    const processors = new Map();
-    return this.#collect("cormoran_rip", (payload) => {
-      const processor = nested(nested(payload, 1), 1);
-      const name = text(processor, 2);
-      if (!processorNames.includes(name)) return;
-      processors.set(name, {
-        id: first(processor, 1, 0),
-        multiplier: first(processor, 3, 0),
-        divisor: first(processor, 4, 1),
-      });
-      if (processors.size === processorNames.length) return processors;
-    }, () => this.#call("cormoran_rip", 1, 2));
-  }
-
   async #listSensorSettings(fields, prefix, timeout) {
     const namespace = this.#subsystems.get(sensor);
     const scope = [...uint(1, namespace), ...(prefix ? string(3, prefix) : []), ...uint(4, allSources)];
@@ -452,23 +437,17 @@ export class RokiboDevice {
     return found;
   }
 
-  // zmk-module-runtime-input-processor: GetInfo (1) and SetConfig (2) answer with Info (2); Save is 3.
-  // Firmware with Apply (5) also reports the scales and a revision.
+  // zmk-module-runtime-input-processor: GetInfo (1), Discard (4) and Apply (5) answer with Info (2).
   async #trackballInfo() {
-    if (!this.#subsystems.has(trackball)) return {};
-    const info = await this.#call(trackball, 1, 2);
+    const info = this.#subsystems.has(trackball) ? await this.#call(trackball, 1, 2) : new Map();
+    if (!first(info, 5, 0)) throw new Error(outdatedFirmware);
     const config = nested(info, 1);
-    const scrollLayers = {
-      value: first(config, 1, 0),
-      config: { scrollTick: first(config, 2, 0), invertScrollX: Boolean(first(config, 3, 0)) },
-    };
-    if (!first(info, 5, 0) || !config.has(4) || !config.has(5)) return { scrollLayers };
     const scale = (field) => {
       const ratio = nested(config, field);
       return { multiplier: first(ratio, 1, 0), divisor: first(ratio, 2, 1) };
     };
     return {
-      scrollLayers,
+      scrollLayers: { value: first(config, 1, 0) },
       processors: new Map([["mouse", scale(4)], ["scroll", scale(5)]]),
       revision: first(info, 6, 0),
     };
@@ -495,7 +474,7 @@ export class RokiboDevice {
         const same = (field) => field === "scrollLayers"
           ? stored.scrollLayers.value === snapshot.scrollLayers.value
           : ["multiplier", "divisor"].every((part) => stored.processors.get(field)[part] === snapshot.processors.get(field)[part]);
-        if (![...changes.keys()].filter((field) => ["mouse", "scroll", "scrollLayers"].includes(field)).every(same)) {
+        if (![...changes.keys()].filter((field) => trackballFields.includes(field)).every(same)) {
           throw Object.assign(new Error(), { code: conflict });
         }
         await apply(stored.revision);
@@ -505,30 +484,15 @@ export class RokiboDevice {
     }
   }
 
-  async #writeScrollLayers(setting, value) {
-    const { scrollTick, invertScrollX } = setting.config;
-    const config = [...uint(1, value), ...uint(2, scrollTick), ...uint(3, invertScrollX ? 1 : 0)];
-    try {
-      await this.#call(trackball, 2, 2, message(1, config));
-      await this.#call(trackball, 3, 2);
-    } catch (error) {
-      await this.#call(trackball, 4, 2).catch(() => {});
-      throw error;
-    }
-  }
-
   async read() {
     const layers = await this.keymap();
-    let scrollLayerError;
-    const info = await this.#trackballInfo().catch((error) => {
-      scrollLayerError = `スクロールレイヤーを取得できませんでした。 ${error.message}`;
-      return {};
-    });
-    const processors = info.processors ?? await this.#processors();
+    // Keep the other settings usable if the ball's cannot be read.
+    const info = await this.#trackballInfo().catch(({ message }) => ({
+      scrollLayers: null, processors: new Map(), trackballError: message,
+    }));
     // With a dongle the sensor may be asleep or disconnected. Keep other fields usable.
     const sensor = await this.#sensorSettings().catch(() => new Map());
-    const { scrollLayers = null, revision } = info;
-    return { layers, processors, scrollLayers, scrollLayerError, sensor, revision };
+    return { layers, sensor, ...info };
   }
 
   async #writeSetting(setting, value) {
@@ -547,30 +511,6 @@ export class RokiboDevice {
     if (actual.get(field).value !== value) throw new Error("機器が値を受け付けませんでした。");
   }
 
-  async #writeScaling(processor, value) {
-    const [multiplier, divisor] = toFraction(value);
-    const fields = [
-      [4, divisor, processor.divisor],
-      [3, multiplier, processor.multiplier],
-    ].filter(([, next, previous]) => next !== previous);
-    const writeMemory = (tag, number) => this.#call("cormoran_rip", tag, tag + 1, [
-      ...uint(1, processor.id), ...uint(2, number), ...uint(3, 1),
-    ]);
-    // Stage both parts of the ratio in RAM before saving them together.
-    try {
-      for (const [tag, next] of fields) await writeMemory(tag, next);
-      await this.#call("cormoran_rip", 20, 21);
-    } catch (error) {
-      try {
-        for (const [tag, , previous] of fields) await writeMemory(tag, previous);
-        await this.#call("cormoran_rip", 20, 21);
-      } catch {
-        throw new Error(`${error.message} 元の倍率に戻せたか確認できませんでした。`);
-      }
-      throw error;
-    }
-  }
-
   // `confirmDiscard` decides whether to drop changes another client left unsaved on the device.
   async save(snapshot, changes, confirmDiscard = () => false) {
     const results = new Map();
@@ -580,11 +520,7 @@ export class RokiboDevice {
       ...sensorFields.map((field) => [
         field, (value) => this.#writeSensorSetting(field, snapshot.sensor.get(field), value),
       ]),
-      ...(snapshot.revision === undefined ? [
-        ["mouse", (value) => this.#writeScaling(snapshot.processors.get("mouse"), value)],
-        ["scrollLayers", (value) => this.#writeScrollLayers(snapshot.scrollLayers, value)],
-        ["scroll", (value) => this.#writeScaling(snapshot.processors.get("scroll"), value)],
-      ] : ["mouse", "scrollLayers", "scroll"].map((field) => [field, apply])),
+      ...trackballFields.map((field) => [field, apply]),
     ];
     let sensorLost;
     for (const [field, write] of operations) {

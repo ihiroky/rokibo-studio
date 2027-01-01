@@ -5,14 +5,14 @@
 // the binding's first parameter is the definition ID.
 import { decode, first, message, nested, repeatedUint, sint, string, text, uint, zigzag } from "./protobuf.js";
 import {
-  conflict, invalidArgument, locked, stateUnknown, storageFailed, unsavedChanges, unsupported,
+  conflict, invalidArgument, locked, outdatedFirmware, stateUnknown, storageFailed, unsavedChanges, unsupported,
 } from "./error-codes.js";
 
 export const subsystem = "ihiroky__runtime_behaviors";
 export const maxNameBytes = 32;
 export const flavors = ["hold-preferred", "balanced", "tap-preferred", "tap-unless-interrupted"];
 
-const request = { list: 1, get: 2, set: 3, reset: 4, save: 5, discard: 6, setName: 7, apply: 8 };
+const request = { list: 1, get: 2, discard: 6, apply: 8 };
 const response = { list: 2, behavior: 3, status: 4 };
 
 const definitionKinds = ["mod-morph", "tap-dance"];
@@ -176,7 +176,10 @@ const decodeCurrent = (fields, entry) => nested(fields, 6).size
 
 // The device stores each behavior completely or not at all, but not several of them together.
 // If one fails, the error's `saved` holds the behaviors stored before it.
-async function applyBehaviors(call, original, draft, confirmDiscard) {
+// `draft` entries may set `reset` to return a hold-tap to devicetree or delete a
+// definition, or `added` to store the rules even when they match the original.
+export async function saveBehaviors(call, original, draft, confirmDiscard = () => false) {
+  if (!first(await call(request.list, response.list, []), 3, 0)) throw new Error(outdatedFirmware);
   const before = new Map(original.map((entry) => [entry.key, entry]));
   const changed = draft.filter((entry) => entry.reset || entry.added || !sameBehavior(entry, before.get(entry.key)));
   const read = async (entry) => decodeCurrent(
@@ -231,53 +234,4 @@ async function applyBehaviors(call, original, draft, confirmDiscard) {
     }
   }
   return original.map((entry) => saved.get(entry.key) ?? entry);
-}
-
-// `draft` entries may set `reset` to return a hold-tap to devicetree or delete a
-// definition, or `added` to store the rules even when they match the original.
-export async function saveBehaviors(call, original, draft, confirmDiscard = () => false) {
-  if (first(await call(request.list, response.list, []), 3, 0) >= 1) {
-    return applyBehaviors(call, original, draft, confirmDiscard);
-  }
-  const current = new Map((await readBehaviors(call)).map((entry) => [entry.key, entry]));
-  const before = new Map(original.map((entry) => [entry.key, entry]));
-  const changed = draft.filter((entry) => entry.reset || entry.added || !sameBehavior(entry, before.get(entry.key)));
-  const writesRules = (entry) => entry.added || !sameRules(entry, before.get(entry.key));
-  if (changed.some(({ key }) => !sameBehavior(current.get(key), before.get(key)) || current.get(key)?.unsaved)) {
-    throw new Error("機器側のキー動作が変わったか、未保存の変更があります。読み直してください。");
-  }
-  if (!changed.length) return [...current.values()];
-  try {
-    for (const entry of changed) {
-      if (entry.reset) {
-        await call(request.reset, response.behavior, target(entry.behaviorId, entry.definitionId, 2));
-      } else {
-        if (writesRules(entry)) {
-          await call(request.set, response.behavior, [...target(entry.behaviorId, entry.definitionId, 3), ...message(2, encodeRules(entry))]);
-        }
-        if ((entry.name ?? "") !== (before.get(entry.key).name ?? "")) {
-          await call(request.setName, response.behavior, [...target(entry.behaviorId, entry.definitionId, 3), ...string(2, entry.name ?? "")]);
-        }
-      }
-    }
-    await call(request.save, response.status, []);
-  } catch (error) {
-    try {
-      await call(request.discard, response.status, []);
-    } catch {
-      throw new Error(`${error.message} 機器の一時変更を破棄できたか確認できませんでした。`);
-    }
-    throw error;
-  }
-  const saved = await readBehaviors(call);
-  const byKey = new Map(saved.map((entry) => [entry.key, entry]));
-  for (const entry of changed) {
-    const actual = byKey.get(entry.key);
-    const matches = entry.reset ? !actual?.customized
-      : sameRules(entry, actual) && actual.name === (entry.name ?? "") && (!writesRules(entry) || actual.customized);
-    if (!actual || actual.unsaved || !matches) {
-      throw new Error("一部のキー動作を保存後に確認できませんでした。読み直してください。");
-    }
-  }
-  return saved;
 }

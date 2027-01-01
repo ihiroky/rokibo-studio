@@ -6,3 +6,6 @@ export const unsavedChanges = 4;
 export const unsupported = 5;
 export const storageFailed = 6;
 export const stateUnknown = 7;
+
+// For firmware without Apply.
+export const outdatedFirmware = "この設定には、新しいファームウェアが必要です。キーボードのファームウェアを更新してください。";
