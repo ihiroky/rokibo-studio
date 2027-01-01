@@ -3,6 +3,7 @@ import { StudioSerial } from "./serial.js";
 import { readCombos, saveCombos } from "./combo-rpc.js";
 import { readBehaviors, saveBehaviors, subsystem as runtimeBehaviors } from "./behavior-rpc.js";
 import { readMacros, saveMacros } from "./macro-rpc.js";
+import { conflict, invalidArgument, locked, stateUnknown, storageFailed, unsavedChanges } from "./error-codes.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
 
 // Tags from the ZMK Studio, cormoran custom settings and runtime input processor
@@ -41,16 +42,13 @@ const listPause = 1000;
 // Deleting every stored record from flash may take longer than an ordinary request.
 const resetTimeout = 30000;
 
-// ErrorCode in trackball.proto.
-const conflict = 3;
-const unsavedChanges = 4;
 const applyErrors = new Map([
-  [1, "キーボードで Studio をアンロックしてください。"],
-  [2, "機器が値を受け付けませんでした。"],
+  [locked, "キーボードで Studio をアンロックしてください。"],
+  [invalidArgument, "機器が値を受け付けませんでした。"],
   [conflict, "機器側の設定が変わりました。読み直してください。"],
   [unsavedChanges, "機器に未保存の変更が残っているため、保存しませんでした。"],
-  [6, "機器が保存に失敗しました。設定は元の値のままです。"],
-  [7, "保存に失敗し、一部の設定だけが変わった可能性があります。読み直して確認してください。"],
+  [storageFailed, "機器が保存に失敗しました。設定は元の値のままです。"],
+  [stateUnknown, "保存に失敗し、一部の設定だけが変わった可能性があります。読み直して確認してください。"],
 ]);
 
 class NoSettingsError extends Error {}
@@ -204,8 +202,9 @@ export class RokiboDevice {
   }
 
   // `draft` entries may set `reset` to return to the devicetree definition.
-  saveBehaviorSettings(original, draft) {
-    return saveBehaviors((...args) => this.#call(runtimeBehaviors, ...args), original, draft);
+  // `confirmDiscard` decides whether to drop changes another client left unsaved on the device.
+  saveBehaviorSettings(original, draft, confirmDiscard) {
+    return saveBehaviors((...args) => this.#call(runtimeBehaviors, ...args), original, draft, confirmDiscard);
   }
 
   readCombos() {

@@ -183,6 +183,13 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
     updateControls();
   }
 
+  function keepSaved(saved) {
+    const drafts = new Map(draftBehaviors);
+    setDrafts(originalBehaviors.map((entry) => saved.get(entry.key) ?? entry));
+    for (const [key, entry] of drafts) if (!saved.has(key)) draftBehaviors.set(key, entry);
+    render();
+  }
+
   function setDrafts(behaviors) {
     originalBehaviors = behaviors;
     draftBehaviors = new Map(behaviors.map((entry) => [entry.key, structuredClone(entry)]));
@@ -431,7 +438,20 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
     const current = device;
     const draft = [...draftBehaviors.values()];
     void working(async () => {
-      const behaviors = await current.saveBehaviorSettings(originalBehaviors, draft);
+      let behaviors;
+      try {
+        behaviors = await current.saveBehaviorSettings(originalBehaviors, draft, () => window.confirm(
+          "ほかのアプリで変えたキー動作が、保存されないまま機器に残っています。残っている変更をすべて破棄して、今回の変更を保存しますか？",
+        ));
+      } catch (error) {
+        // Keep the drafts that are not stored yet, so that they can be saved again.
+        if (device === current && error.saved?.size) {
+          keepSaved(error.saved);
+          applyRuntimeBehaviors(keymap.behaviors, originalBehaviors, usedKeys());
+          onBehaviorsSaved?.();
+        }
+        throw error;
+      }
       if (device !== current) return;
       applyRuntimeBehaviors(keymap.behaviors, behaviors, usedKeys());
       setDrafts(behaviors);
