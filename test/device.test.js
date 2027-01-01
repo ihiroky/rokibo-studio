@@ -773,7 +773,7 @@ const binding = (id, param1) => [...uint(1, id), ...uint(2, param1)];
 
 // Mirrors modules/zmk-module-runtime-behaviors: rules change in RAM until Save.
 // 4 is a hold-tap; 8 (mod-morph) and 12 (tap dance) hold definitions addressed by ID.
-function behaviorPort({ rejectWrite = false } = {}) {
+function behaviorPort({ rejectWrite = false, apply = false, failApply = () => 0, loseAnswer = false } = {}) {
   const holdTap = holdTapRules(200);
   const stored = new Map([
     ["8:0", message(2, [...message(1, binding(7, 1)), ...message(2, binding(7, 8)), ...uint(3, 1)])],
@@ -793,7 +793,25 @@ function behaviorPort({ rejectWrite = false } = {}) {
       ...uint(1, id), ...uint(2, custom || (rules && name) ? 1 : 0),
       ...uint(3, staged.has(key) || stagedNames.has(key) ? 1 : 0), ...uint(4, id === 4 ? 1 : 0),
       ...(rules ? message(6, rules) : []), ...string(7, name), ...uint(8, definition),
+      ...(apply ? uint(9, revisionOf(key)) : []),
     ]);
+  };
+  const revisionOf = (key) => [...(rulesOf(key) ?? []), ...new TextEncoder().encode(storedNames.get(key) ?? "")]
+    .reduce((sum, byte) => (Math.imul(sum, 31) + byte) >>> 0, 0xf0000000);
+  const applyRequest = (body) => {
+    const key = keyOf(body, 2);
+    const code = failApply(key);
+    if (code) return message(1, [...string(1, "refused"), ...uint(2, code)]);
+    if (staged.has(key) || stagedNames.has(key)) return message(1, uint(2, 4));
+    if (first(body, 3) !== revisionOf(key)) return message(1, uint(2, 3));
+    if (first(body, 6)) {
+      stored.delete(key);
+      storedNames.delete(key);
+    } else {
+      if (body.has(4)) stored.set(key, [...first(body, 4)]);
+      if (body.has(5)) storedNames.set(key, text(body, 5));
+    }
+    return describe(key);
   };
   const definitionSet = (id, kind, bindings) => message(2, [
     ...uint(1, id), ...uint(2, kind), ...uint(3, 4), ...uint(4, bindings),
@@ -805,7 +823,11 @@ function behaviorPort({ rejectWrite = false } = {}) {
       const [tag] = data.keys();
       const body = nested(data, tag);
       calls.push(tag);
-      if (tag === 1) return message(2, [...uint(1, 4), ...definitionSet(8, 0, 0), ...definitionSet(12, 1, 5)]);
+      if (tag === 1) return message(2, [...uint(1, 4), ...definitionSet(8, 0, 0), ...definitionSet(12, 1, 5), ...(apply ? uint(3, 1) : [])]);
+      if (tag === 8) {
+        const answer = applyRequest(body);
+        return loseAnswer ? message(9) : answer;
+      }
       if (tag === 2) return describe(keyOf(body, 2));
       if (tag === 3) {
         if (rejectWrite) return message(1, string(1, "write rejected"));
@@ -830,7 +852,7 @@ function behaviorPort({ rejectWrite = false } = {}) {
       return message(4);
     },
   });
-  return { port, calls, stored, storedNames };
+  return { port, calls, stored, storedNames, staged };
 }
 
 test("encodes runtime behavior rules in the module protobuf layout", () => {
@@ -870,7 +892,7 @@ test("lists runtime behaviors, stages changed ones, saves once and reads back", 
     assert.equal(saved[0].tappingTermMs, 180);
     assert.equal(saved[0].customized, true);
     assert.equal(saved[0].unsaved, false);
-    assert.deepEqual(calls, [1, 2, 2, 2, 1, 2, 2, 2, 3, 5, 1, 2, 2, 2]);
+    assert.deepEqual(calls, [1, 2, 2, 2, 1, 1, 2, 2, 2, 3, 5, 1, 2, 2, 2]);
     assert.equal(stored.size, 3);
 
     const reset = await device.saveBehaviorSettings(saved, saved.map((entry) => entry.kind === "hold-tap" ? { ...entry, reset: true } : entry));
@@ -975,6 +997,98 @@ test("discards staged runtime behavior writes when the device rejects one", asyn
     const draft = original.map((entry) => entry.key === "12:2" ? { ...entry, tappingTermMs: 300, customized: true } : entry);
     await assert.rejects(device.saveBehaviorSettings(original, draft), /write rejected/);
     assert.deepEqual(calls.slice(-2), [3, 6]);
+  } finally {
+    await device.close();
+  }
+});
+
+const editHoldTap = (change) => (entry) => entry.kind === "hold-tap" ? { ...entry, customized: true, ...change } : entry;
+
+test("stores each changed behavior with one request", async () => {
+  const { port, calls, stored, storedNames } = behaviorPort({ apply: true });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const original = await device.readBehaviorSettings();
+    calls.length = 0;
+    const bindings = [{ behaviorId: 1, param1: 0x70004, param2: 0 }];
+    const saved = await device.saveBehaviorSettings(original, original.map((entry) => {
+      if (entry.key === "12:0") return { ...entry, bindings, name: "Dance", added: true, customized: true };
+      if (entry.key === "8:0") return { ...entry, reset: true };
+      return editHoldTap({ tappingTermMs: 180, name: "Thumb" })(entry);
+    }));
+    assert.deepEqual(calls, [1, 2, 2, 2, 8, 8, 8]);
+    assert.deepEqual([...stored.keys()], ["12:2", "4:0", "12:0"]);
+    assert.deepEqual([...storedNames], [["4:0", "Thumb"], ["12:0", "Dance"]]);
+    const byKey = new Map(saved.map((entry) => [entry.key, entry]));
+    assert.equal(byKey.get("4").tappingTermMs, 180);
+    assert.deepEqual(byKey.get("12:0").bindings, bindings);
+    assert.equal(byKey.get("8:0").customized, false);
+    assert.equal(byKey.get("8:0").kind, "mod-morph");
+
+    calls.length = 0;
+    await device.saveBehaviorSettings(saved, saved.map(editHoldTap({ name: "" })));
+    assert.deepEqual(calls, [1, 2, 8]);
+    assert.equal(storedNames.get("4:0"), "");
+    assert.ok(stored.has("4:0"));
+  } finally {
+    await device.close();
+  }
+});
+
+test("reports which behaviors were stored when a later one fails", async () => {
+  const { port, stored } = behaviorPort({ apply: true, failApply: (key) => key === "12:2" ? 6 : 0 });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const original = await device.readBehaviorSettings();
+    const draft = original.map((entry) => entry.key === "12:2" ? { ...entry, tappingTermMs: 300 } : editHoldTap({ tappingTermMs: 180 })(entry));
+    await assert.rejects(device.saveBehaviorSettings(original, draft), (error) => {
+      assert.match(error.message, /2件のうち1件を保存.*元の値のまま/);
+      assert.deepEqual([...error.saved.keys()], ["4"]);
+      return true;
+    });
+    assert.ok(stored.has("4:0"));
+  } finally {
+    await device.close();
+  }
+});
+
+test("asks before discarding behaviors staged by another client, and ignores unrelated ones", async () => {
+  const { port, calls, stored, staged } = behaviorPort({ apply: true });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    let original = await device.readBehaviorSettings();
+    const other = stored.get("12:2");
+    staged.set("12:2", other);
+    original = await device.saveBehaviorSettings(original, original.map(editHoldTap({ tappingTermMs: 180 })));
+    assert.equal(staged.size, 1);
+
+    staged.set("4:0", holdTapRules(150));
+    const draft = original.map(editHoldTap({ tappingTermMs: 190 }));
+    await assert.rejects(device.saveBehaviorSettings(original, draft), /未保存/);
+    assert.equal(staged.size, 2);
+    calls.length = 0;
+    const saved = await device.saveBehaviorSettings(original, draft, () => true);
+    assert.deepEqual(calls, [1, 2, 6, 2, 8]);
+    assert.equal(saved[0].tappingTermMs, 190);
+  } finally {
+    await device.close();
+  }
+});
+
+test("refuses to overwrite a behavior that changed, and checks it when the answer is lost", async () => {
+  const { port, calls, stored } = behaviorPort({ apply: true, loseAnswer: true });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const original = await device.readBehaviorSettings();
+    const draft = original.map(editHoldTap({ tappingTermMs: 180 }));
+    const saved = await device.saveBehaviorSettings(original, draft);
+    assert.equal(saved[0].tappingTermMs, 180);
+    assert.deepEqual(calls.slice(-2), [8, 2]);
+
+    stored.set("4:0", holdTapRules(150));
+    calls.length = 0;
+    await assert.rejects(device.saveBehaviorSettings(saved, saved.map(editHoldTap({ tappingTermMs: 190 }))), /読み直して/);
+    assert.ok(!calls.includes(8));
   } finally {
     await device.close();
   }

@@ -4,12 +4,15 @@
 // A hold-tap is a behavior of its own. All tap dances share one behavior, as do all mod-morphs;
 // the binding's first parameter is the definition ID.
 import { decode, first, message, nested, repeatedUint, sint, string, text, uint, zigzag } from "./protobuf.js";
+import {
+  conflict, invalidArgument, locked, stateUnknown, storageFailed, unsavedChanges, unsupported,
+} from "./error-codes.js";
 
 export const subsystem = "ihiroky__runtime_behaviors";
 export const maxNameBytes = 32;
 export const flavors = ["hold-preferred", "balanced", "tap-preferred", "tap-unless-interrupted"];
 
-const request = { list: 1, get: 2, set: 3, reset: 4, save: 5, discard: 6, setName: 7 };
+const request = { list: 1, get: 2, set: 3, reset: 4, save: 5, discard: 6, setName: 7, apply: 8 };
 const response = { list: 2, behavior: 3, status: 4 };
 
 const definitionKinds = ["mod-morph", "tap-dance"];
@@ -45,6 +48,7 @@ export function decodeBehavior(fields, capacity) {
     unsaved: Boolean(first(fields, 3, 0)),
     fixedBindings: Boolean(first(fields, 4, 0)),
     name: text(fields, 7),
+    ...(fields.has(9) && { revision: first(fields, 9) }),
   };
   const definitionId = first(fields, 8, 0);
   const definition = { key: definitionKey(behaviorId, definitionId), definitionId };
@@ -155,9 +159,86 @@ export async function readBehaviors(call) {
   return behaviors;
 }
 
+const applyErrors = new Map([
+  [locked, "キーボードで Studio をアンロックしてください。"],
+  [invalidArgument, "機器が設定を受け付けませんでした。"],
+  [conflict, "機器側の設定が変わりました。読み直してください。"],
+  [unsavedChanges, "機器に未保存の変更が残っているため、保存しませんでした。"],
+  [unsupported, "このファームウェアは、この変更に対応していません。"],
+  [storageFailed, "機器が保存に失敗しました。設定は元の値のままです。"],
+  [stateUnknown, "保存に失敗し、一部だけが変わった可能性があります。読み直して確認してください。"],
+]);
+
+// An ID without a definition has no rules.
+const decodeCurrent = (fields, entry) => nested(fields, 6).size
+  ? decodeBehavior(fields, entry.capacity)
+  : { ...blankDefinition(entry, entry.definitionId), revision: first(fields, 9, 0), unsaved: Boolean(first(fields, 3, 0)) };
+
+// The device stores each behavior completely or not at all, but not several of them together.
+// If one fails, the error's `saved` holds the behaviors stored before it.
+async function applyBehaviors(call, original, draft, confirmDiscard) {
+  const before = new Map(original.map((entry) => [entry.key, entry]));
+  const changed = draft.filter((entry) => entry.reset || entry.added || !sameBehavior(entry, before.get(entry.key)));
+  const read = async (entry) => decodeCurrent(
+    await call(request.get, response.behavior, target(entry.behaviorId, entry.definitionId, 2)), entry,
+  );
+  const readChanged = async () => {
+    const entries = [];
+    for (const entry of changed) entries.push(await read(entry));
+    return entries;
+  };
+
+  // Compare everything first, so that a conflict is found before anything is stored.
+  let current = await readChanged();
+  if (current.some(({ unsaved }) => unsaved)) {
+    if (!confirmDiscard()) throw new Error(applyErrors.get(unsavedChanges));
+    await call(request.discard, response.status, []);
+    current = await readChanged();
+  }
+  if (current.some((entry) => !sameBehavior(entry, before.get(entry.key)))) throw new Error(applyErrors.get(conflict));
+
+  const saved = new Map();
+  for (const [i, entry] of changed.entries()) {
+    const previous = before.get(entry.key);
+    const writesRules = entry.added || !sameRules(entry, previous);
+    const name = entry.name ?? "";
+    const reached = (actual) => entry.reset ? !actual.customized
+      : actual.name === name && sameRules(entry, actual) && (!writesRules || actual.customized);
+    try {
+      let actual;
+      try {
+        actual = decodeCurrent(await call(request.apply, response.behavior, [
+          ...target(entry.behaviorId, entry.definitionId, 2),
+          ...uint(3, current[i].revision ?? 0),
+          ...(entry.reset ? uint(6, 1) : [
+            ...(writesRules ? message(4, encodeRules(entry)) : []),
+            ...(name !== (previous.name ?? "") ? string(5, name) : []),
+          ]),
+        ]), entry);
+      } catch (error) {
+        // Without a code the answer got lost, and the change may still have been stored.
+        if (error.code !== undefined) throw error;
+        actual = await read(entry).catch(() => { throw error; });
+        if (!reached(actual)) throw error;
+      }
+      saved.set(entry.key, actual);
+    } catch (error) {
+      const reason = applyErrors.get(error.code) ?? error.message;
+      throw Object.assign(
+        new Error(saved.size ? `${changed.length}件のうち${saved.size}件を保存したところで失敗しました。 ${reason}` : reason),
+        { saved },
+      );
+    }
+  }
+  return original.map((entry) => saved.get(entry.key) ?? entry);
+}
+
 // `draft` entries may set `reset` to return a hold-tap to devicetree or delete a
 // definition, or `added` to store the rules even when they match the original.
-export async function saveBehaviors(call, original, draft) {
+export async function saveBehaviors(call, original, draft, confirmDiscard = () => false) {
+  if (first(await call(request.list, response.list, []), 3, 0) >= 1) {
+    return applyBehaviors(call, original, draft, confirmDiscard);
+  }
   const current = new Map((await readBehaviors(call)).map((entry) => [entry.key, entry]));
   const before = new Map(original.map((entry) => [entry.key, entry]));
   const changed = draft.filter((entry) => entry.reset || entry.added || !sameBehavior(entry, before.get(entry.key)));
