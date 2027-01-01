@@ -41,6 +41,16 @@ const listPause = 1000;
 // Deleting every stored record from flash may take longer than an ordinary request.
 const resetTimeout = 30000;
 
+// ErrorCode in trackball.proto.
+const applyErrors = new Map([
+  [1, "キーボードで Studio をアンロックしてください。"],
+  [2, "機器が値を受け付けませんでした。"],
+  [3, "機器側の設定が変わりました。読み直してください。"],
+  [4, "機器に未保存の変更があります。変更したアプリで保存か破棄をするか、キーボードを再起動してから再試行してください。"],
+  [6, "機器が保存に失敗しました。設定は元の値のままです。"],
+  [7, "保存に失敗し、一部の設定だけが変わった可能性があります。読み直して確認してください。"],
+]);
+
 class NoSettingsError extends Error {}
 
 export class RokiboDevice {
@@ -91,7 +101,10 @@ export class RokiboDevice {
     const call = [...uint(1, index), ...message(2, message(requestTag, body))];
     const response = await this.#serial.request(customTag, message(2, call));
     const result = nested(nested(response, 2), 2);
-    if (result.has(1)) throw new Error(text(nested(result, 1), 1) || "機器が操作を拒否しました。");
+    if (result.has(1)) {
+      const error = nested(result, 1);
+      throw Object.assign(new Error(text(error, 1) || "機器が操作を拒否しました。"), { code: first(error, 2) });
+    }
     if (!result.has(responseTag)) throw new Error("機器から設定の応答がありません。");
     return nested(result, responseTag);
   }
@@ -434,14 +447,43 @@ export class RokiboDevice {
   }
 
   // zmk-module-runtime-input-processor: GetInfo (1) and SetConfig (2) answer with Info (2); Save is 3.
-  async #scrollLayerSetting() {
-    if (!this.#subsystems.has(trackball)) return null;
+  // Firmware with Apply (5) also reports the scales and a revision.
+  async #trackballInfo() {
+    if (!this.#subsystems.has(trackball)) return {};
     const info = await this.#call(trackball, 1, 2);
     const config = nested(info, 1);
-    return {
+    const scrollLayers = {
       value: first(config, 1, 0),
       config: { scrollTick: first(config, 2, 0), invertScrollX: Boolean(first(config, 3, 0)) },
     };
+    if (!first(info, 5, 0) || !config.has(4) || !config.has(5)) return { scrollLayers };
+    const scale = (field) => {
+      const ratio = nested(config, field);
+      return { multiplier: first(ratio, 1, 0), divisor: first(ratio, 2, 1) };
+    };
+    return {
+      scrollLayers,
+      processors: new Map([["mouse", scale(4)], ["scroll", scale(5)]]),
+      revision: first(info, 6, 0),
+    };
+  }
+
+  // The device stores all of the values or none of them.
+  async #applyTrackball(revision, changes) {
+    const ratio = (tag, value) => {
+      const [numerator, denominator] = toFraction(value);
+      return message(tag, [...uint(1, numerator), ...uint(2, denominator)]);
+    };
+    try {
+      await this.#call(trackball, 5, 2, [
+        ...uint(1, revision),
+        ...(changes.has("scrollLayers") ? uint(2, changes.get("scrollLayers")) : []),
+        ...(changes.has("mouse") ? ratio(3, changes.get("mouse")) : []),
+        ...(changes.has("scroll") ? ratio(4, changes.get("scroll")) : []),
+      ]);
+    } catch (error) {
+      throw new Error(applyErrors.get(error.code) ?? error.message);
+    }
   }
 
   async #writeScrollLayers(setting, value) {
@@ -458,15 +500,16 @@ export class RokiboDevice {
 
   async read() {
     const layers = await this.keymap();
-    const processors = await this.#processors();
     let scrollLayerError;
-    const scrollLayers = await this.#scrollLayerSetting().catch((error) => {
+    const info = await this.#trackballInfo().catch((error) => {
       scrollLayerError = `スクロールレイヤーを取得できませんでした。 ${error.message}`;
-      return null;
+      return {};
     });
+    const processors = info.processors ?? await this.#processors();
     // With a dongle the sensor may be asleep or disconnected. Keep other fields usable.
     const sensor = await this.#sensorSettings().catch(() => new Map());
-    return { layers, processors, scrollLayers, scrollLayerError, sensor };
+    const { scrollLayers = null, revision } = info;
+    return { layers, processors, scrollLayers, scrollLayerError, sensor, revision };
   }
 
   async #writeSetting(setting, value) {
@@ -511,13 +554,17 @@ export class RokiboDevice {
 
   async save(snapshot, changes) {
     const results = new Map();
+    let applying;
+    const apply = () => applying ??= this.#applyTrackball(snapshot.revision, changes);
     const operations = [
       ...sensorFields.map((field) => [
         field, (value) => this.#writeSensorSetting(field, snapshot.sensor.get(field), value),
       ]),
-      ["mouse", (value) => this.#writeScaling(snapshot.processors.get("mouse"), value)],
-      ["scrollLayers", (value) => this.#writeScrollLayers(snapshot.scrollLayers, value)],
-      ["scroll", (value) => this.#writeScaling(snapshot.processors.get("scroll"), value)],
+      ...(snapshot.revision === undefined ? [
+        ["mouse", (value) => this.#writeScaling(snapshot.processors.get("mouse"), value)],
+        ["scrollLayers", (value) => this.#writeScrollLayers(snapshot.scrollLayers, value)],
+        ["scroll", (value) => this.#writeScaling(snapshot.processors.get("scroll"), value)],
+      ] : ["mouse", "scrollLayers", "scroll"].map((field) => [field, apply])),
     ];
     let sensorLost;
     for (const [field, write] of operations) {
