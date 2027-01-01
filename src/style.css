@@ -305,6 +305,21 @@ input::placeholder { color: var(--muted); }
 .secondary:not(:disabled):hover { background: var(--accent-bg); }
 .danger:not(:disabled) { color: var(--error); border-color: var(--error-border); }
 .danger:not(:disabled):hover { background: var(--error-bg); }
+.actions .primary { min-inline-size: 7.5rem; }
+.saving::before {
+  content: "";
+  display: inline-block;
+  inline-size: .9em;
+  block-size: .9em;
+  margin-inline-end: .45em;
+  vertical-align: -.1em;
+  border: 2px solid var(--accent);
+  border-block-start-color: transparent;
+  border-radius: 50%;
+  animation: saving 1s linear infinite;
+}
+@keyframes saving { to { rotate: 1turn; } }
+@media (prefers-reduced-motion: reduce) { .saving::before { animation-duration: 6s; } }
 .reset-card { margin-block-start: 1rem; }
 .reset-card .hint { margin-block-end: .9rem; }
 .primary:disabled, .secondary:disabled { background: var(--surface); color: var(--muted); border-color: var(--border); }

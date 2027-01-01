@@ -22,6 +22,8 @@ export const sensorFields = [
 ];
 
 const disconnected = "右側のセンサーの接続を確認し、読み直してください。";
+const unavailable = `保存しませんでした。${disconnected}`;
+const unconfirmed = "右側から応答がなく、保存できたか確認できませんでした。読み直して確認してください。";
 const errors = new Map([
   [locked, "キーボードで Studio をアンロックしてください。"],
   [invalidArgument, "機器が値を受け付けませんでした。設定は元の値のままです。"],
@@ -29,8 +31,11 @@ const errors = new Map([
   [unsavedChanges, "機器に未保存の変更が残っているため、保存しませんでした。"],
   [storageFailed, "機器が保存に失敗しました。設定は元の値のままです。"],
   [stateUnknown, "保存に失敗し、一部の設定だけが変わった可能性があります。読み直して確認してください。"],
-  [peripheralUnavailable, `保存しませんでした。${disconnected}`],
+  [peripheralUnavailable, unavailable],
 ]);
+
+// Whether a save failed because the half with the sensor is not there.
+export const isUnreachable = (message) => message === unavailable || message === unconfirmed;
 
 class NoAnswerError extends Error {}
 
@@ -124,7 +129,7 @@ export async function saveSensor(connection, before, changes, confirmDiscard) {
       if (!(error instanceof NoAnswerError)) throw error;
       // The half may have stored the changes and only the answer got lost.
       const actual = await get(connection, target).catch(() => null);
-      if (!actual) throw new Error("右側から応答がなく、保存できたか確認できませんでした。読み直して確認してください。");
+      if (!actual) throw new Error(unconfirmed);
       if (![...changes].every(([field, value]) => actual.values.get(field).value === value)) {
         throw new Error("右側から応答がなく、保存できませんでした。");
       }

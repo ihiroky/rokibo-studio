@@ -3,6 +3,7 @@ import test from "node:test";
 import { RokiboDevice } from "../src/device.js";
 import { decode, first, message, nested, repeatedUint, sint, string, text, uint, zigzag } from "../src/protobuf.js";
 import { frame, frameDecoder } from "../src/serial.js";
+import { isUnreachable } from "../src/sensor-rpc.js";
 import { decodeBehavior, encodeRules } from "../src/behavior-rpc.js";
 import { bindingLabel } from "../src/keycodes.js";
 import { applyMacros, applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorKeys } from "../src/behavior-catalog.js";
@@ -486,6 +487,27 @@ test("reports one error for every changed sensor field and still saves the track
     } finally {
       await device.close();
     }
+  }
+});
+
+test("skips the sensor after a save that did not reach the right half", async () => {
+  const port = mockPort();
+  port.requestTimeout = 50;
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const initial = await device.read();
+    for (const change of [{ connected: false }, { connected: true, silent: true }]) {
+      Object.assign(port.sensorHalf, change);
+      const error = (await device.save(initial, new Map([["cpi", 800]]))).get("cpi");
+      assert.ok(isUnreachable(error), error);
+      const data = await device.read(initial);
+      assert.equal(data.sensor.get("cpi").value, 600);
+      assert.equal(data.processors.size, 2);
+    }
+    Object.assign(port.sensorHalf, { silent: false, error: 6 });
+    assert.ok(!isUnreachable((await device.save(initial, new Map([["cpi", 800]]))).get("cpi")));
+  } finally {
+    await device.close();
   }
 });
 

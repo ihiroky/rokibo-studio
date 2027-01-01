@@ -313,7 +313,7 @@ export function comboView({ working, busy, feedback, onSaved }) {
       feedback("notice", moved.length
         ? `マクロとコンボを保存しました。${moved.map(({ name, from, to }) => `「${name}」のスロットが ${from} から ${to} に変わりました。`).join("")}このマクロを割り当てたキーとコンボは、選び直してください。`
         : "マクロとコンボを保存しました。");
-    });
+    }, save);
   });
 
   return {

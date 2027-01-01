@@ -425,14 +425,15 @@ export class RokiboDevice {
     }
   }
 
-  async read() {
+  // `previous`, from an earlier read, provides the sensor settings without asking the right half.
+  async read(previous) {
     const layers = await this.keymap();
     // Keep the other settings usable if the ball's cannot be read.
     const info = await this.#trackballInfo().catch(({ message }) => ({
       scrollLayers: null, processors: new Map(), trackballError: message,
     }));
     // With a dongle the right half may be disconnected. Keep the other fields usable.
-    const sensor = await readSensor(this.#sensor).catch(({ message }) => ({ values: new Map(), error: message }));
+    const sensor = previous?.sensorState ?? await readSensor(this.#sensor).catch(({ message }) => ({ values: new Map(), error: message }));
     return { layers, sensor: sensor.values, sensorState: sensor, ...info };
   }
 

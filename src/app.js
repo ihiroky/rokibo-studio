@@ -1,5 +1,5 @@
 import { RokiboDevice } from "./device.js";
-import { sensorFields } from "./sensor-rpc.js";
+import { isUnreachable, sensorFields } from "./sensor-rpc.js";
 import { demoBehaviorSettings, demoKeymap } from "./demo-keymap.js";
 import { sameBehavior, sameRules } from "./behavior-rpc.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
@@ -53,6 +53,8 @@ let snapshot;
 let busy = false;
 let connectionProgress;
 let connectionGeneration = 0;
+// Most saves are done sooner, and a brief flash would only distract.
+const savingDelay = 300;
 const keymap = keymapView({ working, busy: () => busy, feedback, onLayersRead });
 const combos = comboView({
   working, busy: () => busy, feedback,
@@ -249,7 +251,25 @@ function updateRestState() {
   state.hidden = !text;
 }
 
-async function working(action) {
+// Shows on the button that a save takes a moment. Returns a function that ends it.
+function showSaving(button) {
+  const label = button.textContent;
+  const timer = setTimeout(() => {
+    button.classList.add("saving");
+    button.textContent = "保存中…";
+    element("saving-status").textContent = "保存しています。";
+  }, savingDelay);
+  return () => {
+    clearTimeout(timer);
+    button.classList.remove("saving");
+    button.textContent = label;
+    element("saving-status").textContent = "";
+  };
+}
+
+// Pass the save button if the action is a save.
+async function working(action, button) {
+  const savingDone = button && showSaving(button);
   busy = true;
   feedback("error");
   feedback("notice");
@@ -259,6 +279,7 @@ async function working(action) {
   } catch (error) {
     if (error.name !== "NotFoundError") feedback("error", error.message);
   } finally {
+    savingDone?.();
     busy = false;
     updateControls();
     connection.loadIfNeeded();
@@ -420,9 +441,11 @@ form.addEventListener("submit", (event) => {
     ));
     if (device !== current) return;
 
+    // Waiting for a half that is not there would only delay the message.
+    const sensorChanged = sensorFields.some((field) => results.has(field) && !isUnreachable(results.get(field)));
     let data;
     try {
-      data = await current.read();
+      data = await current.read(sensorChanged ? undefined : snapshot);
     } catch {
       throw new Error("保存後の設定を読み取れませんでした。読み直して、反映された値を確認してください。");
     }
@@ -440,7 +463,7 @@ form.addEventListener("submit", (event) => {
     updateRestState();
     if (failures.length) feedback("error", failures.join("\n"));
     else feedback("notice", mode === "demo" ? "デモの設定に反映しました。" : "設定を保存しました。");
-  });
+  }, saveButton);
 });
 
 function restoreDraft(field, value) {

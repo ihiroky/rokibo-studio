@@ -457,7 +457,7 @@ export function behaviorView({ working, busy, feedback, onBehaviorsSaved }) {
       setDrafts(behaviors);
       onBehaviorsSaved?.();
       feedback("notice", "キー動作を保存しました。");
-    });
+    }, save);
   });
 
   return {
