@@ -19,7 +19,7 @@ const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
 
-function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
+function mockPort({ scrollLayers = true, apply = false, applyError, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
   const sensorValues = {
     cpi: 600, report_interval_min_ms: 8,
@@ -29,6 +29,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
   };
   let mask = 64;
   let stagedMask = mask;
+  let revision = 0xfffffff0;
   const processors = [
     { id: 1, name: "mouse", multiplier: 1, divisor: 1 },
     { id: 0, name: "scroll", multiplier: 1, divisor: 1 },
@@ -61,7 +62,32 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
     if (index === behaviorSubsystem) return behaviorHandler(data);
     if (index === trackball) {
       // zmk-module-runtime-input-processor: GetInfo 1, SetConfig 2, Save 3, Discard 4; Info is 2.
-      const info = () => message(2, message(1, [...uint(1, mask), ...uint(2, 16), ...uint(3, 1)]));
+      // With Apply 5, Info also carries the scales 4 and 5, an API version 5 and a revision 6.
+      const scale = (tag, name) => {
+        const { multiplier, divisor } = processors.find((processor) => processor.name === name);
+        return message(tag, [...uint(1, multiplier), ...uint(2, divisor)]);
+      };
+      const info = () => message(2, [
+        ...message(1, [
+          ...uint(1, mask), ...uint(2, 16), ...uint(3, 1), ...(apply ? [...scale(4, "mouse"), ...scale(5, "scroll")] : []),
+        ]),
+        ...(apply ? [...uint(5, 1), ...uint(6, revision)] : []),
+      ]);
+      if (data.has(5)) {
+        assert.ok(apply);
+        const request = nested(data, 5);
+        assert.equal(first(request, 1), revision);
+        if (applyError) return message(1, [...string(1, "device error"), ...uint(2, applyError)]);
+        mask = first(request, 2, mask);
+        for (const [tag, name] of [[3, "mouse"], [4, "scroll"]]) {
+          if (!request.has(tag)) continue;
+          const processor = processors.find((processor) => processor.name === name);
+          [processor.multiplier, processor.divisor] = [1, 2].map((field) => first(nested(request, tag), field));
+        }
+        revision++;
+        persisted.push("apply");
+        return info();
+      }
       if (data.has(1)) return failScrollLayerRead ? message(1, string(1, "read failed")) : info();
       if (data.has(2)) {
         const config = nested(nested(data, 2), 1);
@@ -102,6 +128,7 @@ function mockPort({ scrollLayers = true, failScrollLayerRead = false, failFirstM
       return message(5, uint(1, 1));
     }
     if (index === rip) {
+      assert.ok(!apply || data.has(21), "Apply replaces the other trackball requests");
       if (data.has(1)) {
         for (const { id, name, multiplier, divisor } of processors) {
           notify(rip, message(1, message(1, [
@@ -327,6 +354,49 @@ test("discovers subsystem indices and saves the everyday settings", async () => 
     assert.equal((await device.read()).scrollLayers.value, selected);
   } finally {
     await device.close();
+  }
+});
+
+test("stores the trackball settings in one request when the firmware has Apply", async () => {
+  const port = mockPort({ apply: true });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const initial = await device.read();
+    assert.deepEqual(initial.processors.get("mouse"), { multiplier: 1, divisor: 1 });
+    const result = await device.save(initial, new Map([
+      ["cpi", 800], ["mouse", 1.25], ["scrollLayers", 0], ["scroll", 0.75],
+    ]));
+    assert.deepEqual([...result], [["cpi", null], ["mouse", null], ["scrollLayers", null], ["scroll", null]]);
+    assert.deepEqual(port.persisted, ["cpi", "apply"]);
+
+    const actual = await device.read();
+    assert.equal(actual.scrollLayers.value, 0);
+    assert.deepEqual(actual.processors.get("mouse"), { multiplier: 5, divisor: 4 });
+    assert.deepEqual(actual.processors.get("scroll"), { multiplier: 3, divisor: 4 });
+
+    await device.save(actual, new Map([["scroll", 2]]));
+    const last = await device.read();
+    assert.equal(last.scrollLayers.value, 0);
+    assert.deepEqual(last.processors.get("mouse"), { multiplier: 5, divisor: 4 });
+    assert.deepEqual(last.processors.get("scroll"), { multiplier: 2, divisor: 1 });
+  } finally {
+    await device.close();
+  }
+});
+
+test("reports one Apply error for every changed trackball field", async () => {
+  for (const [code, expected] of [[3, /読み直してください/], [4, /未保存/], [5, /device error/]]) {
+    const port = mockPort({ apply: true, applyError: code });
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      const result = await device.save(await device.read(), new Map([["cpi", 800], ["mouse", 2], ["scrollLayers", 1]]));
+      assert.equal(result.get("cpi"), null);
+      assert.match(result.get("mouse"), expected);
+      assert.equal(result.get("scrollLayers"), result.get("mouse"));
+      assert.deepEqual(port.persisted, ["cpi"]);
+    } finally {
+      await device.close();
+    }
   }
 });
 
