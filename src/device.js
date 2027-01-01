@@ -42,11 +42,13 @@ const listPause = 1000;
 const resetTimeout = 30000;
 
 // ErrorCode in trackball.proto.
+const conflict = 3;
+const unsavedChanges = 4;
 const applyErrors = new Map([
   [1, "キーボードで Studio をアンロックしてください。"],
   [2, "機器が値を受け付けませんでした。"],
-  [3, "機器側の設定が変わりました。読み直してください。"],
-  [4, "機器に未保存の変更があります。変更したアプリで保存か破棄をするか、キーボードを再起動してから再試行してください。"],
+  [conflict, "機器側の設定が変わりました。読み直してください。"],
+  [unsavedChanges, "機器に未保存の変更が残っているため、保存しませんでした。"],
   [6, "機器が保存に失敗しました。設定は元の値のままです。"],
   [7, "保存に失敗し、一部の設定だけが変わった可能性があります。読み直して確認してください。"],
 ]);
@@ -111,12 +113,16 @@ export class RokiboDevice {
 
   // ZMK's settings reset covers the keymap and every custom setting, and a dongle relays it to both
   // halves. Bluetooth pairings and profile names are kept.
+  // Returns whether the defaults are all in effect without a restart.
   async resetSettings() {
+    // Firmware from version 2 on loads the defaults as part of the reset.
+    const complete = this.#subsystems.has(trackball) && first(await this.#call(trackball, 1, 2), 5, 0) >= 2;
     const response = await this.#serial.request(coreTag, uint(4, 1), resetTimeout);
     if (first(response, 4) !== 1) {
       throw new Error("機器が初期化を完了できませんでした。一部の設定だけが初期値に戻っている場合があります。");
     }
-    // The reset leaves these modules running on their old values. Discarding makes them load the
+    if (complete) return true;
+    // Older firmware leaves these modules running on their old values. Discarding makes them load the
     // stored ones, which are now the defaults. Layer names alone keep their old value until a restart.
     try {
       await this.#serial.request(keymapTag, uint(5, 1));
@@ -125,6 +131,7 @@ export class RokiboDevice {
     } catch (error) {
       throw new Error(`保存済みの設定は消去しましたが、動作への反映を確認できませんでした。キーボードを再起動してください。 ${error.message}`);
     }
+    return false;
   }
 
   get supportsConnectionSettings() {
@@ -469,18 +476,31 @@ export class RokiboDevice {
   }
 
   // The device stores all of the values or none of them.
-  async #applyTrackball(revision, changes) {
+  async #applyTrackball(snapshot, changes, confirmDiscard) {
     const ratio = (tag, value) => {
       const [numerator, denominator] = toFraction(value);
       return message(tag, [...uint(1, numerator), ...uint(2, denominator)]);
     };
+    const apply = (expected) => this.#call(trackball, 5, 2, [
+      ...uint(1, expected),
+      ...(changes.has("scrollLayers") ? uint(2, changes.get("scrollLayers")) : []),
+      ...(changes.has("mouse") ? ratio(3, changes.get("mouse")) : []),
+      ...(changes.has("scroll") ? ratio(4, changes.get("scroll")) : []),
+    ]);
     try {
-      await this.#call(trackball, 5, 2, [
-        ...uint(1, revision),
-        ...(changes.has("scrollLayers") ? uint(2, changes.get("scrollLayers")) : []),
-        ...(changes.has("mouse") ? ratio(3, changes.get("mouse")) : []),
-        ...(changes.has("scroll") ? ratio(4, changes.get("scroll")) : []),
-      ]);
+      await apply(snapshot.revision).catch(async (error) => {
+        if (error.code !== unsavedChanges || !confirmDiscard()) throw error;
+        await this.#call(trackball, 4, 2);
+        // The snapshot may be from before or after the discarded changes, so compare the values.
+        const stored = await this.#trackballInfo();
+        const same = (field) => field === "scrollLayers"
+          ? stored.scrollLayers.value === snapshot.scrollLayers.value
+          : ["multiplier", "divisor"].every((part) => stored.processors.get(field)[part] === snapshot.processors.get(field)[part]);
+        if (![...changes.keys()].filter((field) => ["mouse", "scroll", "scrollLayers"].includes(field)).every(same)) {
+          throw Object.assign(new Error(), { code: conflict });
+        }
+        await apply(stored.revision);
+      });
     } catch (error) {
       throw new Error(applyErrors.get(error.code) ?? error.message);
     }
@@ -552,10 +572,11 @@ export class RokiboDevice {
     }
   }
 
-  async save(snapshot, changes) {
+  // `confirmDiscard` decides whether to drop changes another client left unsaved on the device.
+  async save(snapshot, changes, confirmDiscard = () => false) {
     const results = new Map();
     let applying;
-    const apply = () => applying ??= this.#applyTrackball(snapshot.revision, changes);
+    const apply = () => applying ??= this.#applyTrackball(snapshot, changes, confirmDiscard);
     const operations = [
       ...sensorFields.map((field) => [
         field, (value) => this.#writeSensorSetting(field, snapshot.sensor.get(field), value),

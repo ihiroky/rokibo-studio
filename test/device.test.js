@@ -19,7 +19,7 @@ const comboSubsystem = 23;
 const behaviorSubsystem = 30;
 const macroSubsystem = 31;
 
-function mockPort({ scrollLayers = true, apply = false, applyError, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
+function mockPort({ scrollLayers = true, apply = false, applyError, unsavedMask, failScrollLayerRead = false, failFirstMultiplier = false, connection = false, comboHandler, behaviorHandler, macroHandler, dropFromList = [], rejectWrites = [], silentSensor = () => false, forceAwake = true, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
   const sensorValues = {
     cpi: 600, report_interval_min_ms: 8,
@@ -71,11 +71,18 @@ function mockPort({ scrollLayers = true, apply = false, applyError, failScrollLa
         ...message(1, [
           ...uint(1, mask), ...uint(2, 16), ...uint(3, 1), ...(apply ? [...scale(4, "mouse"), ...scale(5, "scroll")] : []),
         ]),
-        ...(apply ? [...uint(5, 1), ...uint(6, revision)] : []),
+        ...(apply ? [...uint(5, Number(apply)), ...uint(6, revision)] : []),
       ]);
+      if (apply && data.has(4)) {
+        unsavedMask = undefined;
+        revision++;
+        persisted.push("discard");
+        return info();
+      }
       if (data.has(5)) {
         assert.ok(apply);
         const request = nested(data, 5);
+        if (unsavedMask !== undefined) return message(1, [...string(1, "unsaved"), ...uint(2, 4)]);
         assert.equal(first(request, 1), revision);
         if (applyError) return message(1, [...string(1, "device error"), ...uint(2, applyError)]);
         mask = first(request, 2, mask);
@@ -400,6 +407,41 @@ test("reports one Apply error for every changed trackball field", async () => {
   }
 });
 
+test("drops changes left unsaved on the device only after confirmation", async () => {
+  const port = mockPort({ apply: true, unsavedMask: 1 });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const initial = await device.read();
+    const changes = new Map([["mouse", 2], ["scroll", 3]]);
+    let asked = 0;
+    const declined = await device.save(initial, changes, () => { asked++; return false; });
+    assert.match(declined.get("mouse"), /未保存/);
+    assert.equal(asked, 1);
+    assert.deepEqual(port.persisted, []);
+
+    const accepted = await device.save(initial, changes, () => true);
+    assert.deepEqual([...accepted.values()], [null, null]);
+    assert.deepEqual(port.persisted, ["discard", "apply"]);
+    assert.equal((await device.read()).processors.get("mouse").multiplier, 2);
+  } finally {
+    await device.close();
+  }
+});
+
+test("does not overwrite a stored value that differs from the snapshot after discarding", async () => {
+  const port = mockPort({ apply: true, unsavedMask: 1 });
+  const device = await RokiboDevice.open(port, () => {});
+  try {
+    const stale = await device.read();
+    stale.processors.get("mouse").multiplier = 5;
+    const result = await device.save(stale, new Map([["mouse", 2]]), () => true);
+    assert.match(result.get("mouse"), /読み直して/);
+    assert.deepEqual(port.persisted, ["discard"]);
+  } finally {
+    await device.close();
+  }
+});
+
 test("loads the existing settings on a version without scroll layer editing", async () => {
   const device = await RokiboDevice.open(mockPort({ scrollLayers: false }), () => {});
   try {
@@ -555,6 +597,19 @@ test("resets stored settings, then makes the modules load the defaults", async (
     assert.deepEqual(port.resets, ["stored", "keymap", "scaling", "combos"]);
   } finally {
     await device.close();
+  }
+});
+
+test("leaves applying the defaults to firmware that does so itself", async () => {
+  for (const [apply, resets] of [[1, ["stored", "keymap", "scaling"]], [2, ["stored"]]]) {
+    const port = mockPort({ apply, unsavedMask: 0 });
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      assert.equal(await device.resetSettings(), apply === 2);
+      assert.deepEqual(port.resets, resets);
+    } finally {
+      await device.close();
+    }
   }
 });
 
