@@ -20,7 +20,7 @@ const runtimeMacro = "cormoran__runtime_macro";
 const trackball = "rokibo__trackball";
 const trackballFields = ["mouse", "scrollLayers", "scroll"];
 // Deleting every stored record from flash may take longer than an ordinary request.
-const resetTimeout = 30000;
+const resetTimeout = 60000;
 
 const applyErrors = new Map([
   [locked, "キーボードで Studio をアンロックしてください。"],
