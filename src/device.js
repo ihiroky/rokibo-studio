@@ -4,7 +4,7 @@ import { readCombos, saveCombos } from "./combo-rpc.js";
 import { readBehaviors, saveBehaviors, subsystem as runtimeBehaviors } from "./behavior-rpc.js";
 import { readMacros, saveMacros } from "./macro-rpc.js";
 import { display, readLocalSettings, saveLocalSettings, touchpad } from "./local-settings-rpc.js";
-import { readSensor, saveSensor, sensorFields, subsystem as sensor } from "./sensor-rpc.js";
+import { isDisconnected, readSensor, saveSensor, sensorFields, waitForInitialSensor, subsystem as sensor } from "./sensor-rpc.js";
 import { conflict, invalidArgument, locked, outdatedFirmware, stateUnknown, storageFailed, unsavedChanges } from "./error-codes.js";
 import { applyMacros, applyRuntimeBehaviors, usedBehaviorKeys } from "./behavior-catalog.js";
 
@@ -89,15 +89,27 @@ export class RokiboDevice {
 
   // ZMK's settings reset covers the keymap and every custom setting, and a dongle relays it to both
   // halves. Bluetooth pairings and profile names are kept.
-  // Returns whether the defaults are all in effect without a restart.
+  // Returns whether the defaults are all in effect without a restart (`complete`), and whether the
+  // half with the sensor has confirmed its defaults (`sensor`). An error is marked as `unchanged` if
+  // the reset has not been sent.
   async resetSettings() {
     // Firmware from version 2 on loads the defaults as part of the reset.
     const complete = this.#subsystems.has(trackball) && first(await this.#call(trackball, 1, 2), 5, 0) >= 2;
+    // That half stores the sensor settings. Without it, a dongle would reset only its own.
+    const before = await readSensor(this.#sensor).catch((error) => {
+      // An outdated half has answered, so it is there.
+      if (error.message === outdatedFirmware) return null;
+      const reason = isDisconnected(error)
+        ? "右側から応答がないため、初期化しませんでした。何も変更していません。右側を接続してから、もう一度初期化してください。"
+        : applyErrors.get(error.code) ?? error.message;
+      throw Object.assign(new Error(reason), { unchanged: true });
+    });
     const response = await this.#serial.request(coreTag, uint(4, 1), resetTimeout);
     if (first(response, 4) !== 1) {
       throw new Error("機器が初期化を完了できませんでした。一部の設定だけが初期値に戻っている場合があります。");
     }
-    if (complete) return true;
+    const confirmed = async () => before !== null && waitForInitialSensor(this.#sensor, before);
+    if (complete) return { complete, sensor: await confirmed() };
     // Older firmware leaves these modules running on their old values. Discarding makes them load the
     // stored ones, which are now the defaults. Layer names alone keep their old value until a restart.
     try {
@@ -107,7 +119,7 @@ export class RokiboDevice {
     } catch (error) {
       throw new Error(`保存済みの設定は消去しましたが、動作への反映を確認できませんでした。キーボードを再起動してください。 ${error.message}`);
     }
-    return false;
+    return { complete, sensor: await confirmed() };
   }
 
   get supportsConnectionSettings() {

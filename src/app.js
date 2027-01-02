@@ -390,14 +390,18 @@ resetButton.addEventListener("click", async () => {
     const step = element("reset-progress-step");
     step.textContent = "保存された設定を消去しています…";
     resetProgress.showModal();
-    let complete;
+    let result;
+    let unchanged = false;
     try {
-      complete = await current.resetSettings();
+      result = await current.resetSettings();
       step.textContent = "初期化後の設定を読み込んでいます…";
+    } catch (error) {
+      unchanged = error.unchanged === true;
+      throw error;
     } finally {
       // Even a failed reset may have changed some settings. Detach the views so that they drop their
       // data; render() attaches them again. The connection settings are not part of the reset.
-      if (device === current) {
+      if (device === current && !unchanged) {
         for (const view of [keymap, combos, behaviors]) view.setDevice(undefined);
         display.update(undefined);
         touchpad.update(undefined);
@@ -413,9 +417,9 @@ resetButton.addEventListener("click", async () => {
     }
     if (device !== current) return;
     render(data);
-    if (data.sensor.size) feedback("notice", mode === "demo" ? "デモの設定を初期化しました。"
-      : `すべての設定を初期化しました。${complete ? "" : "変更したレイヤー名は、キーボードを再起動すると初期値に戻ります。"}`);
-    else feedback("error", "設定を初期化しましたが、右側のセンサーから応答がありません。センサーの設定は残っている場合があります。右側を接続してから、もう一度初期化してください。");
+    if (result.sensor) feedback("notice", mode === "demo" ? "デモの設定を初期化しました。"
+      : `すべての設定を初期化しました。${result.complete ? "" : "変更したレイヤー名は、キーボードを再起動すると初期値に戻ります。"}`);
+    else feedback("error", "設定を初期化しましたが、右側のセンサーの設定が初期値に戻ったか確認できませんでした。右側の接続とファームウェアを確かめて、もう一度初期化してください。");
   });
   resetProgress.close();
   // The button is at the bottom of the page and the result at the top.
@@ -593,7 +597,10 @@ function demoDevice(connectionSettings = structuredClone(demoConnection)) {
       }
       return new Map([...changes.keys()].map((field) => [field, null]));
     },
-    async resetSettings() { Object.assign(this, demoDevice(connectionSettings)); },
+    async resetSettings() {
+      Object.assign(this, demoDevice(connectionSettings));
+      return { complete: true, sensor: true };
+    },
     async close() {},
   };
 }
