@@ -71,7 +71,7 @@ export function connectionView({ working, busy, feedback }) {
       try {
         await read(current);
       } catch {
-        if (device === current) throw new Error("変更後の設定を確認できませんでした。「読み直す」で確認してください。");
+        if (device === current) throw new Error("変更しましたが、その後の設定を読み取れませんでした。入力先が変わると、今の接続では通信できなくなることがあります。「読み直す」で確認するか、接続し直してください。");
       }
       if (device === current) feedback("notice", success);
     });
@@ -92,7 +92,7 @@ export function connectionView({ working, busy, feedback }) {
     const { index, name, address, open, connected, active } = profile;
     const row = document.createElement("li");
     const title = document.createElement("h4");
-    const profileLabel = `プロファイル ${index + 1}`;
+    const profileLabel = `プロファイル ${index}`;
     title.textContent = name ? `${profileLabel} · ${name}` : profileLabel;
     const details = document.createElement("p");
     details.className = "field-state";
@@ -156,7 +156,7 @@ export function connectionView({ working, busy, feedback }) {
       const { output } = button.dataset;
       if (output === data.priority) return;
       const label = button.textContent;
-      if (window.confirm(`入力の出力優先順位を ${label} に変更しますか？ 入力先の切り替えに伴い、Studio との通信が途切れる場合があります。`)) {
+      if (window.confirm(`入力の出力優先順位を ${label} に変更しますか？ 入力先が変わると、Studio との通信が途切れます。続けて変更するには、再接続とアンロックが必要になる場合があります。`)) {
         void change((current) => current.setOutputPriority(output), "出力優先順位を変更しました。");
       }
     });

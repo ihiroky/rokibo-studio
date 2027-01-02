@@ -207,7 +207,9 @@ export class RokiboDevice {
   }
 
   async #changeConnectionSettings(tag, payload) {
-    const result = await this.#call(bluetooth, tag, tag + 1, payload);
+    const result = await this.#call(bluetooth, tag, tag + 1, payload).catch((error) => {
+      throw new Error(applyErrors.get(error.code) ?? error.message);
+    });
     if (first(result, 1, 0) !== 1) throw new Error("機器が接続設定の変更を拒否しました。");
   }
 
