@@ -81,7 +81,7 @@ export class RokiboDevice {
     const result = nested(nested(response, 2), 2);
     if (result.has(1)) {
       const error = nested(result, 1);
-      throw Object.assign(new Error(text(error, 1) || "機器が操作を拒否しました。"), { code: first(error, 2) });
+      throw Object.assign(new Error(text(error, 1) || "機器が操作を拒否しました。"), { code: first(error, 2) ?? first(error, 50) });
     }
     if (!result.has(responseTag)) throw new Error("機器から設定の応答がありません。");
     return nested(result, responseTag);
@@ -181,8 +181,9 @@ export class RokiboDevice {
     return readCombos((...args) => this.#call(runtimeCombo, ...args));
   }
 
-  saveCombos(original, draft) {
-    return saveCombos((...args) => this.#call(runtimeCombo, ...args), original, draft);
+  // `confirmDiscard` decides whether to drop changes another client left unsaved on the device.
+  saveCombos(original, draft, confirmDiscard) {
+    return saveCombos((...args) => this.#call(runtimeCombo, ...args), original, draft, confirmDiscard);
   }
 
   async readConnectionSettings() {

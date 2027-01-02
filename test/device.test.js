@@ -735,107 +735,151 @@ test("loads key geometry and behavior metadata, then saves and reads back keymap
   }
 });
 
-function comboPort({ rejectName = false, brokenSlot } = {}) {
-  let slot;
-  let timeout = 50;
-  let name = "";
-  const calls = [];
-  const port = mockPort({
+// Keeps combos like the firmware: a revision per slot, and Apply stores all or nothing.
+function comboPort({ api = 1 } = {}) {
+  const slots = Array.from({ length: 8 }, () => ({ revision: 1 }));
+  const state = { slots, globals: { 1: 50, 2: 0, 4: 0 }, globalsRevision: 1, calls: [], requests: [], fail: undefined, unsaved: false };
+  const refuse = (code) => message(1, [...string(1, "refused"), ...uint(50, code)]);
+  const answer = (index) => {
+    const { combo, revision } = slots[index];
+    return message(3, message(1, [...uint(1, index), ...(combo ?? []), ...uint(50, revision)]));
+  };
+  const answerGlobals = () => message(5, message(1, [
+    ...Object.entries(state.globals).flatMap(([tag, value]) => uint(Number(tag), value)), ...uint(3, 8),
+    ...(api ? uint(50, api) : []), ...uint(51, state.globalsRevision),
+  ]));
+  state.port = mockPort({
     comboHandler(request) {
       const [tag] = request.keys();
-      calls.push(tag);
       const fields = nested(request, tag);
-      if (tag === 6) {
-        return message(5, message(1, [...uint(1, timeout), ...uint(3, 8)]));
+      const index = first(fields, 1, 0);
+      if (tag === 6) return answerGlobals();
+      if (tag === 2) return answer(index);
+      state.calls.push(tag);
+      if (tag === 10) {
+        state.unsaved = false;
+        state.onDiscard?.();
+        return message(4, uint(1, 1));
       }
-      if (tag === 2) {
-        const index = first(fields, 1, 0);
-        const failed = (errno) => message(1, string(1, `Runtime combo request failed: -${errno}`));
-        if (index === brokenSlot) return failed(19);
-        // A freed slot is an empty combo; one that was never written has no entry.
-        if (!slot || index !== first(slot, 1, 0)) return index < 4 ? message(3, message(1, uint(1, index))) : failed(2);
-        return message(3, message(1, [
-          ...uint(1, index), ...string(2, name),
-          // Firmware packs repeated positions into one length-delimited field.
-          ...message(3, repeatedUint(slot, 2).flatMap((value) => uint(1, value).slice(1))),
-          ...message(4, first(slot, 3)), ...uint(6, first(slot, 5)),
-          ...uint(8, first(slot, 7)), ...uint(9, first(slot, 9)),
-          ...uint(10, first(slot, 10)), ...uint(11, first(slot, 11)), ...uint(12, 3),
-        ]));
+      state.requests.push(fields);
+      const failure = state.fail?.(tag, index);
+      if (failure) return refuse(failure);
+      if (state.unsaved) return refuse(4);
+      if (tag === 51) {
+        if (first(fields, 1) !== state.globalsRevision) return refuse(3);
+        for (const field of [2, 3, 4]) {
+          if (fields.has(field)) state.globals[{ 2: 1, 3: 2, 4: 4 }[field]] = first(fields, field);
+        }
+        state.globalsRevision++;
+        return answerGlobals();
       }
-      if (tag === 3) {
-        assert.equal(first(fields, 8, 0), 0);
-        slot = fields;
-      } else if (tag === 4) {
-        assert.equal(first(fields, 3, 0), 0);
-        if (rejectName) return message(1, string(1, "name rejected"));
-        name = text(fields, 2);
-      } else if (tag === 10 || tag === 12) {
-        if (tag === 12 && first(fields, 1, 0) === brokenSlot) brokenSlot = undefined;
-        else slot = undefined;
-      } else if (tag === 7) {
-        timeout = first(fields, 1);
-      }
-      return message(4, uint(1, 1));
+      assert.equal(tag, 50);
+      const slot = slots[index];
+      if (first(fields, 2) !== slot.revision) return refuse(3);
+      slot.revision++;
+      slot.combo = first(fields, 11) ? undefined : storedCombo(fields);
+      return answer(index);
     },
   });
-  return { port, calls };
+  return state;
 }
 
-// Global settings, then each of the 8 slots.
-const reads = [6, 2, 2, 2, 2, 2, 2, 2, 2];
+const storedCombo = (fields) => [
+  ...message(2, first(fields, 10)), ...message(3, first(fields, 3)), ...message(4, first(fields, 4)),
+  ...uint(6, first(fields, 5)), ...uint(8, first(fields, 6)), ...uint(9, first(fields, 7)),
+  ...uint(10, first(fields, 8)), ...uint(11, first(fields, 9)), ...uint(12, 3),
+];
 
 const comboDraft = {
   index: 0, name: "コンボ", positions: [0, 32], binding: { behaviorId: 7, param1: 0x70004, param2: 0 },
   layerMask: 0x80000000, enabled: true, timeout: 50, priorIdle: 125, slowRelease: 2, source: 3,
 };
 
-test("stages combo content, name and global changes, persists once, and reads back packed positions", async () => {
-  const { port, calls } = comboPort();
-  const device = await RokiboDevice.open(port, () => {});
+async function withCombos(options, check) {
+  const state = comboPort(options);
+  const device = await RokiboDevice.open(state.port, () => {});
   try {
-    assert.equal(device.supportsCombos, true);
-    const baseline = await device.readCombos();
-    const globals = { ...baseline.globals, timeout: 60 };
-    const saved = await device.saveCombos(baseline, { globals, combos: [comboDraft] });
-    assert.deepEqual(saved.combos, [comboDraft]);
-    assert.equal(saved.globals.timeout, 60);
-    assert.deepEqual(calls, [...reads, ...reads, 3, 4, 7, 9, ...reads]);
-    const deleted = await device.saveCombos(saved, { globals, combos: [] });
-    assert.deepEqual(deleted.combos, []);
-    assert.deepEqual(calls.slice(-20), [...reads, 9, 12, ...reads]);
+    await check(device, state);
   } finally {
     await device.close();
   }
-});
+}
 
-test("keeps a combo whose behavior is missing in its slot, and deletes it without touching the others", async () => {
-  const { port } = comboPort({ brokenSlot: 2 });
-  const device = await RokiboDevice.open(port, () => {});
-  try {
-    const baseline = await device.readCombos();
-    assert.deepEqual(baseline.combos.map(({ index, positions, binding }) => [index, positions, binding.behaviorId]), [[2, [], -1]]);
-    const added = await device.saveCombos(baseline, { ...baseline, combos: [comboDraft, ...baseline.combos] });
-    assert.deepEqual(added.combos, [comboDraft, ...baseline.combos]);
-    const cleaned = await device.saveCombos(added, { ...added, combos: [comboDraft] });
-    assert.deepEqual(cleaned.combos, [comboDraft]);
-  } finally {
-    await device.close();
-  }
-});
+test("stores each changed combo and the global settings with one request", () => withCombos({}, async (device, state) => {
+  const baseline = await device.readCombos();
+  assert.deepEqual(baseline.combos, []);
+  const other = { ...comboDraft, index: 5, name: "別", enabled: false };
+  const globals = { ...baseline.globals, timeout: 60, slowRelease: true };
+  const saved = await device.saveCombos(baseline, { globals, combos: [other, comboDraft] });
+  assert.deepEqual(saved.combos, [comboDraft, other]);
+  assert.deepEqual(baseline.revisions, Array(8).fill(1));
+  assert.deepEqual(saved.globals, globals);
+  assert.deepEqual(state.calls, [50, 50, 51]);
+  assert.equal(state.requests[2].has(4), false);
+  assert.deepEqual(await device.readCombos(), saved);
 
-test("discards staged combo changes when a later write fails", async () => {
-  const { port, calls } = comboPort({ rejectName: true });
-  const device = await RokiboDevice.open(port, () => {});
-  try {
-    const baseline = await device.readCombos();
-    await assert.rejects(device.saveCombos(baseline, { ...baseline, combos: [comboDraft] }), /name rejected/);
-    assert.deepEqual(calls.slice(-3), [3, 4, 10]);
-    assert.deepEqual(await device.readCombos(), baseline);
-  } finally {
-    await device.close();
-  }
-});
+  const deleted = await device.saveCombos(saved, { globals, combos: [other] });
+  assert.deepEqual(deleted.combos, [other]);
+  assert.deepEqual([...state.requests.at(-1).keys()], [1, 2, 11]);
+  assert.equal(state.calls.length, 4);
+
+  await device.saveCombos(deleted, { globals, combos: [other] });
+  assert.equal(state.calls.length, 4);
+}));
+
+test("keeps the stored combos when a later one fails", () => withCombos({}, async (device, state) => {
+  const baseline = await device.readCombos();
+  state.fail = (tag, index) => index === 3 ? 6 : 0;
+  const draft = { ...baseline, combos: [comboDraft, { ...comboDraft, index: 3, name: "失敗" }, { ...comboDraft, index: 4 }] };
+  const error = await device.saveCombos(baseline, draft).catch((error) => error);
+  assert.match(error.message, /「失敗」を保存できませんでした.*元の値のまま/);
+  assert.deepEqual(error.stored.combos, [comboDraft]);
+  assert.deepEqual(state.calls, [50, 50]);
+
+  // The returned state is the base of the next try.
+  state.fail = undefined;
+  assert.deepEqual((await device.saveCombos(error.stored, draft)).combos, draft.combos);
+}));
+
+test("refuses to overwrite a combo that changed on the device", () => withCombos({}, async (device, state) => {
+  const baseline = await device.readCombos();
+  state.slots[0].revision++;
+  await assert.rejects(device.saveCombos(baseline, { ...baseline, combos: [comboDraft] }), /読み直して/);
+  assert.equal(state.slots[0].combo, undefined);
+  state.fail = () => 1;
+  await assert.rejects(device.saveCombos(await device.readCombos(), { ...baseline, combos: [comboDraft] }), /アンロック/);
+}));
+
+test("discards unsaved combo changes only after asking", () => withCombos({}, async (device, state) => {
+  const baseline = await device.readCombos();
+  const draft = { ...baseline, combos: [comboDraft] };
+  state.unsaved = true;
+  await assert.rejects(device.saveCombos(baseline, draft), /未保存の変更/);
+  assert.deepEqual(state.calls, [50]);
+  state.onDiscard = () => { state.slots[0].revision = 9; };
+  assert.deepEqual((await device.saveCombos(baseline, draft, () => true)).combos, [comboDraft]);
+  assert.deepEqual(state.calls, [50, 50, 10, 50]);
+
+  // The read included the unsaved change, which the discard takes back.
+  const before = await device.readCombos();
+  state.unsaved = true;
+  state.onDiscard = () => { state.slots[0].combo = undefined; };
+  await assert.rejects(device.saveCombos(before, { ...before, combos: [{ ...comboDraft, name: "新" }] }, () => true), /読み直して/);
+}));
+
+test("keeps a combo whose behavior is missing until it is replaced or deleted", () => withCombos({}, async (device, state) => {
+  state.slots[2].combo = [...string(2, "旧"), ...message(3, [0, 1]), ...uint(8, 1), ...uint(12, 3)];
+  const baseline = await device.readCombos();
+  assert.deepEqual(baseline.combos.map(({ index, positions, binding }) => [index, positions, binding.behaviorId]), [[2, [0, 1], -1]]);
+  const added = await device.saveCombos(baseline, { ...baseline, combos: [comboDraft, ...baseline.combos] });
+  assert.deepEqual(added.combos, [comboDraft, ...baseline.combos]);
+  assert.deepEqual(state.calls, [50]);
+  assert.deepEqual((await device.saveCombos(added, { ...added, combos: [comboDraft] })).combos, [comboDraft]);
+}));
+
+test("asks for new firmware if it cannot store a combo with one request", () => withCombos({ api: 0 }, async (device) => {
+  await assert.rejects(device.readCombos(), /新しいファームウェア/);
+}));
 
 const holdTapRules = (term) => message(1, [
   ...uint(2, term), ...sint(3, 200), ...sint(4, -1), ...uint(9, 1), ...uint(10, 1),

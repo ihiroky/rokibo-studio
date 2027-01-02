@@ -117,7 +117,8 @@ export function comboView({ working, busy, feedback, onSaved }) {
       const scope = combo.layerMask ? ids.map(layerCaption).join("、") : "全レイヤー";
       const preview = keymap.layers.find(({ id }) => ids.includes(id)) ?? keymap.layers[0];
       const { primary, secondary } = describeBinding(combo.binding);
-      summary.textContent = !combo.positions.length ? "割り当てた動作がファームウェアにないため、内容を読み取れません。編集して設定し直すか、削除してください。" : `${captionForPositions(combo.positions, preview)} → ${primary}${secondary ? ` / ${secondary}` : ""} · ${scope}${combo.enabled ? "" : " · 無効"}`;
+      summary.textContent = !combo.positions.length ? "保存形式が異なるため、内容を読み取れません。編集して設定し直すか、削除してください。"
+        : combo.binding.behaviorId < 0 ? "割り当てた動作がファームウェアにありません。編集して動作を選び直すか、削除してください。" : `${captionForPositions(combo.positions, preview)} → ${primary}${secondary ? ` / ${secondary}` : ""} · ${scope}${combo.enabled ? "" : " · 無効"}`;
       edit.append(title, summary);
       edit.addEventListener("click", () => openEditor(combo));
       row.append(edit);
@@ -147,6 +148,23 @@ export function comboView({ working, busy, feedback, onSaved }) {
     }
     macros.set(macroData);
     render();
+  }
+
+  // Takes over what changed on the device where the draft had no change from `before`.
+  function rebaseDraft(before) {
+    for (let index = 0; index < original.maxSlots; index++) {
+      const find = ({ combos }) => combos.find((combo) => combo.index === index);
+      if (!sameCombo(draft.get(index), find(before))) continue;
+      if (find(original)) draft.set(index, find(original));
+      else draft.delete(index);
+    }
+    const settings = readGlobals();
+    for (const key of comboGlobalFields) {
+      if (settings[key] !== before.globals[key]) continue;
+      const input = globals.elements[key];
+      if (input.type === "checkbox") input.checked = original.globals[key];
+      else input.value = original.globals[key];
+    }
   }
 
   const supported = () => device?.supportsCombos || device?.supportsMacros;
@@ -291,11 +309,23 @@ export function comboView({ working, busy, feedback, onSaved }) {
     const macroDraft = macros.draft();
     void working(async () => {
       if (saveCombos) {
-        const stored = await current.saveCombos(original, changes);
+        const before = original;
+        try {
+          original = await current.saveCombos(before, changes, () => window.confirm(
+            "機器に、別の画面で保存していない変更が残っています。破棄してから保存しますか？ すべてのコンボとコンボの共通設定が、保存済みの内容に戻ります。",
+          ));
+        } catch (error) {
+          // Some combos may be stored already. Keep the draft of the others.
+          if (device === current && error.stored) {
+            original = error.stored;
+            rebaseDraft(before);
+            render();
+          }
+          throw error;
+        }
         if (device !== current) return;
         // Keep the macro draft if only the combo part was written.
-        original = stored;
-        draft = new Map(stored.combos.map((combo) => [combo.index, combo]));
+        draft = new Map(original.combos.map((combo) => [combo.index, combo]));
         render();
       }
       const savedMacros = saveMacros ? await current.saveMacros(macros.original(), macroDraft) : macros.original();
