@@ -37,6 +37,9 @@ const errors = new Map([
 // Whether a save failed because the half with the sensor is not there.
 export const isUnreachable = (message) => message === unavailable || message === unconfirmed;
 
+// Whether a read failed for the same reason.
+export const isDisconnected = ({ message, code }) => message === disconnected || code === peripheralUnavailable;
+
 class NoAnswerError extends Error {}
 
 // Waits for the answer that a dongle relays from a half as a notification.
@@ -105,17 +108,32 @@ async function find({ call, listen, timeout }) {
 function decodeState(target, { result }) {
   const state = nested(result, response.settings);
   const stored = nested(state, 3);
+  const defaults = nested(state, 4);
+  const initial = !first(state, 5, 0)
+    && sensorFields.every((_, index) => first(stored, index + 1, 0) === first(defaults, index + 1, 0));
   const values = new Map(sensorFields.map((field, index) => {
     const value = first(stored, index + 1, 0);
     return [field, { value: field === "force_awake" ? value === 1 : value }];
   }));
-  return { target, values, revision: first(state, 6, 0) };
+  return { target, values, initial, revision: first(state, 6, 0) };
 }
 
 const get = async (connection, target) => decodeState(target, await send(connection, request.getSettings, target));
 
 export async function readSensor(connection) {
   return get(connection, await find(connection));
+}
+
+// A dongle does not wait for the half with the sensor to reset its settings.
+export async function waitForInitialSensor(connection, { target }) {
+  const deadline = Date.now() + connection.timeout;
+  for (;;) {
+    const state = await get(connection, target).catch(() => null);
+    if (state?.initial) return true;
+    const rest = deadline - Date.now();
+    if (rest <= 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(300, rest)));
+  }
 }
 
 // The device stores all of the changes or none of them.

@@ -27,14 +27,15 @@ const touchpadFields = [
   "coast_ms", "inertia_ms", "invert_x", "invert_y", "invert_zoom",
 ];
 
-function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, failScrollLayerRead = false, connection = false, connectionLocked = false, comboHandler, behaviorHandler, macroHandler, sensorOptions = {}, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
+function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, failScrollLayerRead = false, connection = false, connectionLocked = false, comboHandler, behaviorHandler, macroHandler, sensorOptions = {}, storedSensor = {}, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
-  const sensorValues = {
+  const sensorDefaults = {
     cpi: 600, report_interval_min_ms: 8,
     run_downshift_ms: 128, rest1_downshift_ms: 5000, rest2_downshift_ms: 17000,
     rest1_sample_ms: 40, rest2_sample_ms: 100, rest3_sample_ms: 500,
     force_awake: false,
   };
+  const sensorValues = { ...sensorDefaults, ...storedSensor };
   // `source` 0 is a right half on USB, without a dongle.
   const sensorHalf = { source: 2, connected: true, api: 1, ...sensorOptions };
   let relayed = 40;
@@ -183,6 +184,7 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
   function sensorRequest(data) {
     const { source, connected, api } = sensorHalf;
     const all = data.has(1);
+    if (sensorHalf.locked) return message(1, [...string(1, "locked"), ...uint(2, 1)]);
     const body = data.values().next().value[0];
     assert.equal(first(decode(body), 1), all ? 0xffffffff : source);
     if (!source) return sensorAnswer(data);
@@ -226,7 +228,7 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
       return sensorAnswer(new Map([[8, []]]));
     }
     return message(10, [
-      ...uint(1, 3), ...string(2, "right"), ...message(3, encode(values)), ...message(4, encode(values)),
+      ...uint(1, 3), ...string(2, "right"), ...message(3, encode(values)), ...message(4, encode(sensorDefaults)),
       ...uint(5, Number(Boolean(sensorHalf.staged))), ...uint(6, revision),
     ]);
   }
@@ -238,6 +240,10 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
     if (envelope.has(3)) {
       assert.equal(first(nested(envelope, 3), 4), 1);
       resets.push("stored");
+      if (resetResult && !sensorHalf.keeps) {
+        Object.assign(sensorValues, sensorDefaults);
+        delete sensorHalf.staged;
+      }
       reply(3, uint(4, resetResult));
       return;
     }
@@ -713,8 +719,40 @@ test("leaves applying the defaults to firmware that does so itself", async () =>
     const port = mockPort({ apply, unsavedMask: 0 });
     const device = await RokiboDevice.open(port, () => {});
     try {
-      assert.equal(await device.resetSettings(), apply === 2);
+      assert.deepEqual(await device.resetSettings(), { complete: apply === 2, sensor: true });
       assert.deepEqual(port.resets, resets);
+    } finally {
+      await device.close();
+    }
+  }
+});
+
+test("resets nothing unless the half with the sensor answers", async () => {
+  for (const [sensorOptions, expected] of [
+    [{ connected: false }, /何も変更していません/], [{ silent: true }, /何も変更していません/], [{ locked: true }, /アンロック/],
+  ]) {
+    const port = mockPort({ sensorOptions });
+    port.requestTimeout = 50;
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      await assert.rejects(device.resetSettings(), (error) => error.unchanged && expected.test(error.message));
+      assert.deepEqual(port.resets, []);
+    } finally {
+      await device.close();
+    }
+  }
+});
+
+test("confirms that the sensor settings are back to their defaults", async () => {
+  for (const [sensorOptions, expected] of [
+    [{}, true], [{ source: 0 }, true], [{ keeps: true }, false], [{ api: 0 }, false],
+  ]) {
+    const port = mockPort({ sensorOptions, storedSensor: { cpi: 800 }, unsavedMask: 0 });
+    port.requestTimeout = 50;
+    const device = await RokiboDevice.open(port, () => {});
+    try {
+      assert.deepEqual(await device.resetSettings(), { complete: true, sensor: expected });
+      assert.deepEqual(port.resets, ["stored"]);
     } finally {
       await device.close();
     }
