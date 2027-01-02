@@ -6,6 +6,7 @@ import { frame, frameDecoder } from "../src/serial.js";
 import { isUnreachable } from "../src/sensor-rpc.js";
 import { decodeBehavior, encodeRules } from "../src/behavior-rpc.js";
 import { bindingLabel } from "../src/keycodes.js";
+import { usedPoolBytes } from "../src/macro-rpc.js";
 import { applyMacros, applyRuntimeBehaviors, isFreeSlot, isUnused, usedBehaviorKeys } from "../src/behavior-catalog.js";
 
 const custom = 100;
@@ -314,7 +315,12 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
 
   return {
     readable: new ReadableStream({ start(controller) { output = controller; } }),
-    writable: new WritableStream({ write: receive }),
+    writable: new WritableStream({
+      write(chunk) {
+        assert.ok(chunk.length <= 192, `${chunk.length} bytes overflow the receive buffer`);
+        return receive(chunk);
+      },
+    }),
     persisted,
     resets,
     sensorHalf,
@@ -1159,88 +1165,142 @@ test("refuses to overwrite a behavior that changed, and checks it when the answe
   }
 });
 
-function macroPort() {
-  const macros = new Map([[0, { name: "fzf", steps: [message(5, message(1, [0xa1, 9]))] }]]);
-  let staged = false;
-  let tapMs = 30;
-  const calls = [];
+// Like the firmware: 8 slots, names are unique, and one collection of steps for the next Apply.
+async function withMacros({ api = 1 }, run) {
+  const state = {
+    slots: Array.from({ length: 8 }, (_, slot) => ({ name: slot ? "" : "fzf", steps: slot ? [] : [message(5, message(1, [0xa1, 9]))], revision: 100 + slot })),
+    tapMs: 30, tapRevision: 1, unsaved: new Set(), discarded: 0, staged: [], calls: [], error: {},
+  };
+  const error = (code) => message(1, [...string(1, "error"), ...uint(50, code)]);
+  const answer = (tag, body) => {
+    const slot = first(body, 1, 0);
+    const detail = () => {
+      const { name, steps, revision } = state.slots[slot];
+      return message(4, message(1, [...uint(1, slot), ...string(2, name), ...steps.flatMap((step) => message(3, step)), ...uint(50, revision)]));
+    };
+    const globals = () => message(5, message(1, [
+      ...uint(1, state.tapMs), ...uint(2, 8), ...uint(3, 7), ...uint(4, 1024), ...uint(50, api), ...uint(51, state.tapRevision),
+    ]));
+    if (tag === 1) return message(3, [...uint(2, 256), ...uint(3, 24)]);
+    if (tag === 2) return detail();
+    if (tag === 5) return globals();
+    if (tag === 10) {
+      state.unsaved.clear();
+      state.discarded++;
+      return message(2, uint(1, 1));
+    }
+    if (tag === 50) {
+      if (!slot) state.staged = [];
+      if (slot !== state.staged.length) return error(2);
+      const steps = body.get(2) ?? [];
+      // What the firmware receives at most, with 4 bytes around the body.
+      assert.ok(4 + uint(1, slot).length + steps.flatMap((step) => message(2, step)).length <= 192);
+      state.staged.push(...steps);
+      return message(2, uint(1, state.staged.length));
+    }
+    if (tag === 52) {
+      if (slot !== state.tapRevision) return error(3);
+      state.tapMs = first(body, 2);
+      state.tapRevision++;
+      return globals();
+    }
+    assert.equal(tag, 51);
+    const staged = state.staged;
+    state.staged = [];
+    const macro = state.slots[slot];
+    const name = first(body, 3) && text(body, 3);
+    if (state.error[slot]) return error(state.error[slot]);
+    if (state.unsaved.has(slot)) return error(4);
+    if (first(body, 2) !== macro.revision) return error(3);
+    if (name && state.slots.some((other) => other !== macro && other.name === name)) return error(2);
+    if (first(body, 4) !== undefined) {
+      if (first(body, 4) !== staged.length) return error(2);
+      macro.steps = staged;
+    }
+    if (name) macro.name = name;
+    if (first(body, 5)) Object.assign(macro, { name: "", steps: [] });
+    macro.revision += 10;
+    return detail();
+  };
   const port = mockPort({
     macroHandler(request) {
       const [tag] = request.keys();
-      const body = nested(request, tag);
-      calls.push(tag);
-      const status = message(2, uint(1, 1));
-      if (tag === 5) return message(5, message(1, [...uint(1, tapMs), ...uint(2, 8), ...uint(3, 7), ...uint(4, 1024)]));
-      if (tag === 1) {
-        return message(3, [
-          ...[...macros].flatMap(([slot, { name }]) => message(1, [...uint(1, slot), ...string(2, name)])),
-          ...uint(2, 256), ...uint(3, 24),
-        ]);
-      }
-      if (tag === 2) {
-        const slot = first(body, 1);
-        const { name, steps } = macros.get(slot);
-        return message(4, message(1, [...uint(1, slot), ...string(2, name), ...steps.flatMap((step) => message(3, step))]));
-      }
-      if (tag === 12) {
-        let slot = 0;
-        while (macros.has(slot)) slot++;
-        macros.set(slot, { name: text(body, 1), steps: [] });
-      } else if (tag === 14) {
-        // Renaming takes a new slot, as the firmware may do.
-        const [slot, macro] = [...macros].find(([, item]) => item.name === text(body, 1));
-        macros.delete(slot);
-        macros.set(slot + 4, { ...macro, name: text(body, 2) });
-      } else if (tag === 13) {
-        const [slot] = [...macros].find(([, item]) => item.name === text(body, 1));
-        macros.delete(slot);
-      } else if (tag === 4) {
-        assert.equal(first(body, 2, 0), 0);
-        macros.get(first(body, 1)).steps = [];
-      } else if (tag === 11) {
-        macros.get(first(body, 1)).steps.push(first(body, 2));
-      } else if (tag === 6) {
-        tapMs = first(body, 1);
-      } else if (tag === 9) {
-        staged = false;
-      }
-      if ([4, 6, 11, 12, 14].includes(tag)) staged = true;
-      // Edits stay in RAM until SaveMacros.
-      const persist = { 4: 3, 6: 2, 11: 3, 12: 2, 14: 3 }[tag];
-      if (persist) assert.equal(first(body, persist, 0), 0);
-      return status;
+      state.calls.push(tag);
+      return answer(tag, nested(request, tag));
     },
   });
-  return { port, calls, isStaged: () => staged };
-}
-
-test("creates, renames and edits runtime macros, then saves once", async () => {
-  const { port, calls, isStaged } = macroPort();
   const device = await RokiboDevice.open(port, () => {});
   try {
-    assert.equal(device.supportsMacros, true);
-    const original = await device.readMacros();
-    assert.equal(original.keyPressBehaviorId, 7);
-    assert.deepEqual(original.macros[0].steps, [{ type: "keys", packed: [0xa1, 9] }]);
-    const tap = { type: "tap", binding: { behaviorId: 7, param1: 0x70004, param2: 0 } };
-    const saved = await device.saveMacros(original, {
-      tapMs: 40,
-      macros: [
-        { ...original.macros[0], id: 0, name: "find" },
-        { id: -1, name: "hello", steps: [tap, { type: "delay", ms: 50 }] },
-      ],
-    });
-    assert.equal(isStaged(), false);
-    assert.equal(saved.tapMs, 40);
-    assert.deepEqual(saved.moved, [{ name: "find", from: 0, to: 4 }]);
-    assert.deepEqual(saved.macros.find(({ name }) => name === "find").steps, original.macros[0].steps);
-    assert.deepEqual(saved.macros.find(({ name }) => name === "hello").steps, [tap, { type: "delay", ms: 50 }]);
-    assert.ok(!calls.includes(13));
-
-    const removed = await device.saveMacros(saved, { tapMs: 40, macros: [] });
-    assert.deepEqual(removed.macros, []);
-    assert.equal(calls.at(-4), 13);
+    await run(device, state);
   } finally {
     await device.close();
   }
-});
+}
+
+const tapStep = (param1) => ({ type: "tap", binding: { behaviorId: 7, param1, param2: 0 } });
+
+test("stores each changed macro with one request", () => withMacros({}, async (device, state) => {
+  const original = await device.readMacros();
+  assert.equal(original.keyPressBehaviorId, 7);
+  assert.equal(original.poolBytes, 1024);
+  // "macro/fzf", its end, the version, and the steps with a code and a length.
+  assert.equal(usedPoolBytes(original.macros), 10 + 1 + 4);
+  assert.deepEqual(original.macros, [{ slot: 0, name: "fzf", steps: [{ type: "keys", packed: [0xa1, 9] }] }]);
+  state.calls.length = 0;
+  const hello = { slot: 2, name: "hello", steps: [tapStep(0x70004), { type: "delay", ms: 50 }] };
+  const saved = await device.saveMacros(original, { tapMs: 40, macros: [{ ...original.macros[0], name: "find" }, hello] });
+  // Renaming sends no steps.
+  assert.deepEqual(state.calls, [51, 50, 51, 52]);
+  assert.equal(saved.tapMs, 40);
+  assert.deepEqual(saved.macros, [{ ...original.macros[0], name: "find" }, hello]);
+  assert.deepEqual(await device.readMacros(), saved);
+
+  // A name must be free before another macro takes it.
+  const swapped = await device.saveMacros(saved, { tapMs: 40, macros: [{ ...saved.macros[0], name: "hello" }, { ...hello, name: "bye" }] });
+  assert.deepEqual(swapped.macros.map(({ name }) => name), ["hello", "bye"]);
+  const reused = await device.saveMacros(swapped, { tapMs: 40, macros: [{ ...hello, slot: 0, name: "bye" }] });
+  assert.deepEqual(reused.macros, [{ ...hello, slot: 0, name: "bye" }]);
+  assert.equal(state.slots[2].name, "");
+}));
+
+test("splits the steps of a long macro, and clears them", () => withMacros({}, async (device, state) => {
+  const original = await device.readMacros();
+  const steps = Array.from({ length: 40 }, (_, i) => ({ type: "delay", ms: 0xffffff00 + i }));
+  state.calls.length = 0;
+  const saved = await device.saveMacros(original, { ...original, macros: [{ slot: 0, name: "fzf", steps }] });
+  assert.ok(state.calls.filter((tag) => tag === 50).length > 1);
+  assert.deepEqual(saved.macros[0].steps, steps);
+  const cleared = await device.saveMacros(saved, { ...saved, macros: [{ slot: 0, name: "fzf", steps: [] }] });
+  assert.deepEqual(cleared.macros[0].steps, []);
+}));
+
+test("keeps the stored macros when a later one fails", () => withMacros({}, async (device, state) => {
+  const original = await device.readMacros();
+  state.error[3] = 6;
+  const added = [1, 3].map((slot) => ({ slot, name: `m${slot}`, steps: [tapStep(4)] }));
+  await assert.rejects(device.saveMacros(original, { tapMs: 99, macros: [...original.macros, ...added] }), (error) => {
+    assert.match(error.message, /「m3」を保存できませんでした。.*元の値のまま/);
+    assert.deepEqual(error.stored.macros.map(({ slot }) => slot), [0, 1]);
+    return true;
+  });
+  assert.equal(state.tapMs, 30);
+}));
+
+test("refuses to overwrite a macro that changed, and discards unsaved ones only after asking", () => withMacros({}, async (device, state) => {
+  const original = await device.readMacros();
+  const draft = { ...original, macros: [{ ...original.macros[0], steps: [tapStep(5)] }] };
+  state.slots[0].revision++;
+  await assert.rejects(device.saveMacros(original, draft), /読み直して/);
+  state.slots[0].revision--;
+
+  state.unsaved.add(0);
+  await assert.rejects(device.saveMacros(original, draft), /未保存/);
+  assert.equal(state.discarded, 0);
+  const saved = await device.saveMacros(original, draft, () => true);
+  assert.equal(state.discarded, 1);
+  assert.deepEqual(saved.macros, draft.macros);
+}));
+
+test("asks for new firmware if it cannot store a macro with one request", () => withMacros({ api: 0 }, async (device) => {
+  await assert.rejects(device.readMacros(), /ファームウェアを更新/);
+}));

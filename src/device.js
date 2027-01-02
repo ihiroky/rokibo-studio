@@ -163,8 +163,9 @@ export class RokiboDevice {
     return readMacros((...args) => this.#call(runtimeMacro, ...args));
   }
 
-  saveMacros(original, draft) {
-    return saveMacros((...args) => this.#call(runtimeMacro, ...args), original, draft);
+  // `confirmDiscard` decides whether to drop changes another client left unsaved on the device.
+  saveMacros(original, draft, confirmDiscard) {
+    return saveMacros((...args) => this.#call(runtimeMacro, ...args), original, draft, confirmDiscard);
   }
 
   readBehaviorSettings() {

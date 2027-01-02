@@ -1,6 +1,7 @@
 // See proto/cormoran/runtime_combo/runtime_combo.proto in ihiroky/zmk-feature-runtime-combo.
-import { conflict, errorMessages, outdatedFirmware, unsavedChanges } from "./error-codes.js";
+import { outdatedFirmware } from "./error-codes.js";
 import { first, message, nested, repeatedUint, string, text, uint } from "./protobuf.js";
+import { apply, saveChanges } from "./save.js";
 
 const request = { getCombo: 2, getGlobals: 6, discard: 10, applyCombo: 50, applyGlobals: 51 };
 const response = { combo: 3, status: 4, globals: 5 };
@@ -95,19 +96,6 @@ function comboBody(combo) {
 const resetBody = uint(11, 1);
 const globalTags = { timeout: 2, slowRelease: 3, priorIdle: 4 };
 
-// Sends one Apply. If only its answer got lost, reads back whether the device stored the change.
-async function apply(send, read, isStored) {
-  try {
-    return await send();
-  } catch (error) {
-    if (!error.timedOut) throw error;
-    const actual = await read().catch(() => null);
-    if (!actual) throw new Error("機器から応答がなく、保存できたか確認できませんでした。読み直して確認してください。");
-    if (!isStored(actual)) throw new Error("機器から応答がなく、保存できませんでした。");
-    return actual;
-  }
-}
-
 // Stores each changed combo, then the global settings. The device stores each of them completely or
 // not at all. Stops at the first failure; `stored` of the error has what the device holds by then.
 export async function saveCombos(call, original, draft, confirmDiscard = () => false) {
@@ -147,19 +135,13 @@ export async function saveCombos(call, original, draft, confirmDiscard = () => f
     },
   };
 
-  for (const change of [...changedSlots.map(saveSlot), ...(changedGlobals.length ? [saveGlobals] : [])]) {
-    try {
-      await change.run().catch(async (error) => {
-        if (error.code !== unsavedChanges || !confirmDiscard()) throw error;
-        await call(request.discard, response.status);
-        // `original` may include the discarded changes, so compare the values.
-        stored = await readCombos(call);
-        if (!change.unchanged()) throw Object.assign(new Error(), { code: conflict });
-        await change.run();
-      });
-    } catch (error) {
-      throw Object.assign(new Error(`${change.name}を保存できませんでした。${errorMessages.get(error.code) ?? error.message}`), { stored });
-    }
-  }
+  await saveChanges([...changedSlots.map(saveSlot), ...(changedGlobals.length ? [saveGlobals] : [])], {
+    confirmDiscard,
+    async discard() {
+      await call(request.discard, response.status);
+      stored = await readCombos(call);
+    },
+    stored: () => stored,
+  });
   return stored;
 }

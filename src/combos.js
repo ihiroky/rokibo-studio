@@ -328,7 +328,21 @@ export function comboView({ working, busy, feedback, onSaved }) {
         draft = new Map(original.combos.map((combo) => [combo.index, combo]));
         render();
       }
-      const savedMacros = saveMacros ? await current.saveMacros(macros.original(), macroDraft) : macros.original();
+      let savedMacros = macros.original();
+      if (saveMacros) {
+        try {
+          savedMacros = await current.saveMacros(savedMacros, macroDraft, () => window.confirm(
+            "機器に、別の画面で保存していない変更が残っています。破棄してから保存しますか？ すべてのマクロとマクロの共通設定が、保存済みの内容に戻ります。",
+          ));
+        } catch (error) {
+          // Some macros may be stored already. Keep the draft of the others.
+          if (device === current && error.stored) {
+            macros.rebase(error.stored);
+            render();
+          }
+          throw error;
+        }
+      }
       if (device !== current) return;
       setDraft(original, savedMacros);
       // Combos pick macros by name, so refresh the choices.
@@ -339,10 +353,7 @@ export function comboView({ working, busy, feedback, onSaved }) {
         render();
       }
       onSaved?.();
-      const moved = savedMacros?.moved ?? [];
-      feedback("notice", moved.length
-        ? `マクロとコンボを保存しました。${moved.map(({ name, from, to }) => `「${name}」のスロットが ${from} から ${to} に変わりました。`).join("")}このマクロを割り当てたキーとコンボは、選び直してください。`
-        : "マクロとコンボを保存しました。");
+      feedback("notice", "マクロとコンボを保存しました。");
     }, save);
   });
 
