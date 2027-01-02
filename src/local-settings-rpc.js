@@ -3,9 +3,7 @@
 // proto/rokibo/display/display.proto in zmk-config-rokibo_rev2 and
 // proto/ihiroky/virtual_touchpad/virtual_touchpad.proto in zmk-module-virtual-touchpad.
 import { first, message, nested, uint } from "./protobuf.js";
-import {
-  conflict, invalidArgument, locked, outdatedFirmware, stateUnknown, storageFailed, unsavedChanges,
-} from "./error-codes.js";
+import { conflict, errorMessages, outdatedFirmware, unsavedChanges } from "./error-codes.js";
 
 const request = { get: 1, apply: 2, discard: 3 };
 const settingsResponse = 2;
@@ -25,15 +23,6 @@ export const touchpad = {
   ],
   flags: ["invert_x", "invert_y", "invert_zoom"],
 };
-
-const errors = new Map([
-  [locked, "キーボードで Studio をアンロックしてください。"],
-  [invalidArgument, "機器が値を受け付けませんでした。設定は元の値のままです。"],
-  [conflict, "機器側の設定が変わりました。読み直してください。"],
-  [unsavedChanges, "機器に未保存の変更が残っているため、保存しませんでした。"],
-  [storageFailed, "機器が保存に失敗しました。設定は元の値のままです。"],
-  [stateUnknown, "保存に失敗し、一部の設定だけが変わった可能性があります。読み直して確認してください。"],
-]);
 
 function decodeState({ fields, flags }, state) {
   const stored = nested(state, 2);
@@ -85,6 +74,6 @@ export async function saveLocalSettings(call, type, before, changes, confirmDisc
       return apply(stored.revision);
     });
   } catch (error) {
-    throw new Error(errors.get(error.code) ?? error.message);
+    throw new Error(errorMessages.get(error.code) ?? error.message);
   }
 }
