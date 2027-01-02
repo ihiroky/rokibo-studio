@@ -513,7 +513,7 @@ function demoDevice(connectionSettings = structuredClone(demoConnection)) {
   const packed = [0x80 | 33, 0x80 | 37, 9, 29, 0x80 | 9, 0x80 | 38];
   let macroSettings = {
     tapMs: 30, maxEntries: 8, keyPressBehaviorId: 1, poolBytes: 1024, maxBytes: 256, maxNameLength: 24,
-    macros: [{ slot: 0, name: "fzf", steps: [{ type: "keys", packed }], unsaved: false }],
+    macros: [{ slot: 0, name: "fzf", steps: [{ type: "keys", packed }] }],
   };
   const displaySettings = { auto_off_seconds: 15, logo_ms: 3000, battery_good: 50, battery_low: 20, layout_us: false };
   const touchpadSettings = {
@@ -553,18 +553,8 @@ function demoDevice(connectionSettings = structuredClone(demoConnection)) {
     },
     async readMacros() { return structuredClone(macroSettings); },
     async saveMacros(_original, draft) {
-      const used = new Set(draft.macros.filter(({ id }) => id >= 0).map(({ id }) => id));
-      const macros = draft.macros.map(({ id, name, steps }) => {
-        let slot = id;
-        if (slot < 0) {
-          slot = 0;
-          while (used.has(slot)) slot++;
-          used.add(slot);
-        }
-        return { slot, name, steps: structuredClone(steps), unsaved: false };
-      });
-      macroSettings = { ...macroSettings, tapMs: draft.tapMs, macros: macros.sort((a, b) => a.slot - b.slot) };
-      return { ...structuredClone(macroSettings), moved: [] };
+      macroSettings = structuredClone({ ...macroSettings, ...draft });
+      return this.readMacros();
     },
     async readCombos() { return structuredClone(comboSettings); },
     async saveCombos(_original, draft) {

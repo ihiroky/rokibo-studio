@@ -1,7 +1,7 @@
 // Runtime macros served by cormoran's zmk-feature-runtime-macro module, shown on
 // the macro and combo page next to the combos.
 import { bindingEditor } from "./binding-editor.js";
-import { encodedMacroSize, maxSteps, sameSteps } from "./macro-rpc.js";
+import { countActions, encodedMacroSize, maxActions, sameMacro, usedPoolBytes } from "./macro-rpc.js";
 import { bindingLabel, keycodeLabel } from "./keycodes.js";
 import { displayOptions, element, labeled, nextId, numberInput } from "./fields.js";
 
@@ -31,8 +31,8 @@ function entryButton(title, detail, onClick, slot) {
 export function macroView({ keymap, busy, onChange }) {
   let originalMacros;
   let draftMacros = [];
-  let nextMacroId = -1;
 
+  const originalOf = (slot) => originalMacros.macros.find((macro) => macro.slot === slot);
   const describe = (binding) => {
     const { primary, secondary } = bindingLabel(binding, keymap().behaviors.get(binding.behaviorId), keymap().layers, displayOptions());
     return secondary ? `${primary}（${secondary}）` : primary;
@@ -71,11 +71,9 @@ export function macroView({ keymap, busy, onChange }) {
     list.replaceChildren();
     element("macro-empty").hidden = Boolean(draftMacros.length);
     for (const macro of draftMacros) {
-      const previous = originalMacros.macros.find(({ slot }) => slot === macro.id);
-      const pending = !previous || previous.name !== macro.name || !sameSteps(previous.steps, macro.steps);
-      const slot = previous ? `スロット ${previous.slot}` : "保存時にスロットを割り当て";
+      const pending = !sameMacro(originalOf(macro.slot), macro);
       const steps = macro.steps.length ? macro.steps.map(stepSummary).join("、") : "手順なし";
-      const row = entryButton(macro.name, `${slot} · ${steps}${pending ? " · 未保存" : ""}`, () => openMacro(macro), macro.id);
+      const row = entryButton(macro.name, `スロット ${macro.slot} · ${steps}${pending ? " · 未保存" : ""}`, () => openMacro(macro), macro.slot);
       const remove = Object.assign(document.createElement("button"), { type: "button", className: "text-button", textContent: "削除" });
       remove.setAttribute("aria-label", `${macro.name}を削除`);
       remove.addEventListener("click", () => {
@@ -88,7 +86,6 @@ export function macroView({ keymap, busy, onChange }) {
       list.append(row);
     }
   }
-
 
   let macroDraft;
   let stepReaders = [];
@@ -104,7 +101,7 @@ export function macroView({ keymap, busy, onChange }) {
 
   function updateMacroSize() {
     const size = encodedMacroSize(macroDraft.steps);
-    element("macro-size").textContent = `${macroDraft.steps.length} / ${maxSteps} 手順 · ${size} / ${originalMacros.maxBytes} バイト`;
+    element("macro-size").textContent = `${countActions(macroDraft.steps)} / ${maxActions} 手順 · ${size} / ${originalMacros.maxBytes} バイト`;
   }
 
   function renderSteps(focusIndex) {
@@ -169,19 +166,18 @@ export function macroView({ keymap, busy, onChange }) {
       return readBody;
     });
     updateMacroSize();
-    element("macro-step-add").disabled = macroDraft.steps.length >= maxSteps;
+    element("macro-step-add").disabled = countActions(macroDraft.steps) >= maxActions;
     if (focusIndex !== undefined) macroSteps.children[focusIndex]?.querySelector("select")?.focus();
   }
 
   function openMacro(macro) {
     if (busy()) return;
     macroDraft = structuredClone(macro);
-    element("macro-editor-title").textContent = macro.id >= 0 ? "マクロを編集" : "マクロを追加";
+    element("macro-editor-title").textContent = draftMacros.some(({ slot }) => slot === macro.slot) ? "マクロを編集" : "マクロを追加";
     macroForm.elements.macroName.value = macro.name;
-    const previous = originalMacros.macros.find(({ slot }) => slot === macro.id);
-    element("macro-slot").textContent = previous
-      ? `スロット ${previous.slot} に保存されています。名前を変えるとスロットが変わり、割り当てたキーやコンボで選び直しが必要になる場合があります。`
-      : "保存すると、キーマップとコンボの「Runtime Macro」で選べるようになります。";
+    element("macro-slot").textContent = originalOf(macro.slot)
+      ? `スロット ${macro.slot} に保存されています。`
+      : `スロット ${macro.slot} に保存します。保存すると、キーマップとコンボの「Runtime Macro」で選べるようになります。`;
     macroError.hidden = true;
     renderSteps();
     macroEditor.showModal();
@@ -203,46 +199,62 @@ export function macroView({ keymap, busy, onChange }) {
     const name = macroForm.elements.macroName.value.trim();
     const bytes = new TextEncoder().encode(name).length;
     const error = !bytes || bytes > originalMacros.maxNameLength ? `名前は UTF-8 で 1〜${originalMacros.maxNameLength} バイトにしてください。`
-      : draftMacros.some((macro) => macro.id !== macroDraft.id && macro.name === name) ? "同じ名前のマクロがあります。"
+      : draftMacros.some((macro) => macro.slot !== macroDraft.slot && macro.name === name) ? "同じ名前のマクロがあります。"
       : macroDraft.steps.some((step) => step.binding && step.binding.behaviorId < 0) ? "手順のキー動作を選んでください。"
-      : encodedMacroSize(macroDraft.steps) > originalMacros.maxBytes ? "手順が多すぎます。手順を減らしてください。" : "";
+      : countActions(macroDraft.steps) > maxActions || encodedMacroSize(macroDraft.steps) > originalMacros.maxBytes ? "手順が多すぎます。手順を減らしてください。"
+      : usedPoolBytes([...draftMacros.filter(({ slot }) => slot !== macroDraft.slot), { ...macroDraft, name }]) > originalMacros.poolBytes ? "マクロ全体の容量が足りません。手順かほかのマクロを減らしてください。" : "";
     if (error) {
       macroError.textContent = error;
       macroError.hidden = false;
       return;
     }
     const next = { ...macroDraft, name };
-    const index = draftMacros.findIndex(({ id }) => id === next.id);
+    const index = draftMacros.findIndex(({ slot }) => slot === next.slot);
     if (index >= 0) draftMacros[index] = next;
     else draftMacros.push(next);
     macroEditor.close();
     onChange();
-    element("macro-list").querySelector(`[data-slot="${next.id}"]`)?.focus();
+    element("macro-list").querySelector(`[data-slot="${next.slot}"]`)?.focus();
   });
   element("macro-editor-cancel").addEventListener("click", () => macroEditor.close());
 
+  // Prefers a slot that no key can refer to because a macro was there until now.
+  function openSlot() {
+    const slots = Array.from({ length: originalMacros.maxEntries }, (_, slot) => slot);
+    const free = slots.filter((slot) => !draftMacros.some((macro) => macro.slot === slot));
+    return free.find((slot) => !originalOf(slot)) ?? free[0];
+  }
+
   macroAdd.addEventListener("click", () => {
-    if (busy()) return;
+    const slot = openSlot();
+    if (slot === undefined || busy()) return;
     let number = draftMacros.length + 1;
     while (draftMacros.some(({ name }) => name === `macro${number}`)) number++;
-    openMacro({ id: nextMacroId--, name: `macro${number}`, steps: [{ type: "tap", binding: defaultBinding() }] });
+    openMacro({ slot, name: `macro${number}`, steps: [{ type: "tap", binding: defaultBinding() }] });
   });
   tapMs.addEventListener("input", onChange);
 
   return {
-    get loaded() { return Boolean(originalMacros); },
     set(macros) {
       originalMacros = macros;
-      draftMacros = (macros?.macros ?? []).map((macro) => ({ ...structuredClone(macro), id: macro.slot }));
+      draftMacros = structuredClone(macros?.macros ?? []);
       if (macros) tapMs.value = macros.tapMs;
+    },
+    // Takes over what changed on the device where the draft had no change.
+    rebase(stored) {
+      const before = originalMacros;
+      const merged = stored.revisions.map((_, index) => {
+        const find = (macros) => macros.find(({ slot }) => slot === index);
+        return sameMacro(find(draftMacros), find(before.macros)) ? find(stored.macros) : find(draftMacros);
+      });
+      draftMacros = structuredClone(merged.filter(Boolean));
+      if (Number(tapMs.value) === before.tapMs) tapMs.value = stored.tapMs;
+      originalMacros = stored;
     },
     unsaved() {
       if (!originalMacros) return false;
       return Number(tapMs.value) !== originalMacros.tapMs || draftMacros.length !== originalMacros.macros.length
-        || draftMacros.some((macro) => {
-          const previous = originalMacros.macros.find(({ slot }) => slot === macro.id);
-          return !previous || previous.name !== macro.name || !sameSteps(previous.steps, macro.steps);
-        });
+        || draftMacros.some((macro) => !sameMacro(originalOf(macro.slot), macro));
     },
     validate: () => !originalMacros || tapMs.reportValidity(),
     original: () => originalMacros,
