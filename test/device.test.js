@@ -27,7 +27,7 @@ const touchpadFields = [
   "coast_ms", "inertia_ms", "invert_x", "invert_y", "invert_zoom",
 ];
 
-function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, failScrollLayerRead = false, connection = false, comboHandler, behaviorHandler, macroHandler, sensorOptions = {}, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
+function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, failScrollLayerRead = false, connection = false, connectionLocked = false, comboHandler, behaviorHandler, macroHandler, sensorOptions = {}, displayValues, touchpadValues, resetResult = 1, failDiscard = false } = {}) {
   let output;
   const sensorValues = {
     cpi: 600, report_interval_min_ms: 8,
@@ -112,6 +112,7 @@ function mockPort({ scrollLayers = true, apply = 2, applyError, unsavedMask, fai
         ...message(1, [...uint(1, 2), ...uint(5, 1), ...uint(6, Number(active === 2))]),
       ]);
       if (data.has(8)) return message(9, priority ? uint(1, priority) : []);
+      if (connectionLocked) return message(1, [...string(1, "Studio must be unlocked"), ...uint(50, 1)]);
       if (data.has(7)) {
         priority = first(nested(data, 7), 1);
         return message(8, uint(1, 1));
@@ -352,6 +353,23 @@ test("reads and changes connection settings using firmware profile indices", asy
     const unpaired = await device.readConnectionSettings();
     assert.equal(unpaired.profiles[0].open, true);
     await assert.rejects(device.setProfileName(0, "Laptop"), /拒否/);
+  } finally {
+    await device.close();
+  }
+});
+
+test("asks to unlock the keyboard for connection changes", async () => {
+  const device = await RokiboDevice.open(mockPort({ connection: true, connectionLocked: true }), () => {});
+  try {
+    for (const change of [
+      () => device.setProfileName(0, "作業用"),
+      () => device.switchProfile(2),
+      () => device.setOutputPriority("ble"),
+      () => device.unpairProfile(0),
+    ]) await assert.rejects(change, /アンロック/);
+    const { priority, profiles } = await device.readConnectionSettings();
+    assert.equal(priority, "usb");
+    assert.equal(profiles[0].name, "Laptop");
   } finally {
     await device.close();
   }

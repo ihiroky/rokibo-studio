@@ -107,7 +107,7 @@ export async function saveCombos(call, original, draft, confirmDiscard = () => f
   const saveSlot = (index) => {
     const combo = slotOf(draft, index);
     return {
-      name: `「${(combo ?? slotOf(original, index)).name || `コンボ ${index + 1}`}」`,
+      name: `「${(combo ?? slotOf(original, index)).name || `コンボ ${index}`}」`,
       unchanged: () => sameCombo(slotOf(stored, index), slotOf(original, index)),
       async run() {
         storeSlot(stored, index, await apply(

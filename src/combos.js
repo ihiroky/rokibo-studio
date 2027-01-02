@@ -109,7 +109,7 @@ export function comboView({ working, busy, feedback, onSaved }) {
       const row = document.createElement("li");
       const edit = Object.assign(document.createElement("button"), { type: "button", className: "combo-entry secondary" });
       edit.dataset.slot = combo.index;
-      const name = combo.name || `コンボ ${combo.index + 1}`;
+      const name = combo.name || `コンボ ${combo.index}`;
       const title = document.createElement("strong");
       title.textContent = name;
       const summary = document.createElement("span");
@@ -225,7 +225,7 @@ export function comboView({ working, busy, feedback, onSaved }) {
     editing = combo;
     selected = new Set(combo.positions);
     element("combo-editor-title").textContent = draft.has(combo.index) ? "コンボを編集" : "コンボを追加";
-    form.elements.comboName.value = combo.name || `コンボ ${combo.index + 1}`;
+    form.elements.comboName.value = combo.name || `コンボ ${combo.index}`;
     form.elements.enabled.checked = combo.enabled;
     form.elements.timeout.value = combo.timeout;
     form.elements.priorIdle.value = combo.priorIdle;
